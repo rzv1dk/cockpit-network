@@ -1,6 +1,7 @@
 name: Test and release
 on:
   push:
+    branches: [main]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
@@ -77,4 +78,4 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           gh release create "$GITHUB_REF_NAME" build/*.tar.gz build/install.sh build/SHA256SUMS \
-            --title "Tailscale for Cockpit $GITHUB_REF_NAME" --generate-notes
+            --title "Tailscale $GITHUB_REF_NAME" --generate-notes

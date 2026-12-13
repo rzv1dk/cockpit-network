@@ -4,7 +4,6 @@ The tailscale command is answered with sample output (tests/fixtures.js); the co
 page runs are recorded and checked. Needs: pip install playwright, and Google Chrome."""
 import functools
 import http.server
-import json
 import tempfile
 import threading
 from pathlib import Path
