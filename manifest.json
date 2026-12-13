@@ -1,0 +1,13 @@
+{
+    "version": 0,
+    "requires": { "cockpit": "300" },
+    "tools": {
+        "index": {
+            "label": "Tailscale",
+            "order": 30,
+            "keywords": [
+                { "matches": ["tailscale", "vpn", "tailnet", "wireguard", "exit node", "magicdns", "mesh", "remote access"] }
+            ]
+        }
+    }
+}
