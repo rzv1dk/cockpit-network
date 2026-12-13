@@ -3,7 +3,7 @@
 "use strict";
 
 const TS = (() => {
-    const PLUGIN_VERSION = "0.1.1";
+    const PLUGIN_VERSION = "0.1.2";
     const REPO = "rzv1dk/cockpit-tailscale";
 
     function run(argv, { admin = false, timeout = 30 } = {}) {

@@ -2,6 +2,7 @@
 """Browser test: every Tailscale page in headless Chrome with the real app.js and ts.js.
 The tailscale command is answered with sample output (tests/fixtures.js); the commands the
 page runs are recorded and checked. Needs: pip install playwright, and Google Chrome."""
+import os
 import functools
 import http.server
 import tempfile
@@ -9,6 +10,27 @@ import threading
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright
+
+PREFIX = "tailscale"
+
+def shots(page, name, ready="h1"):
+    """With UI_SHOTS set to a folder: screenshots at two widths, light and dark, for reviewing layout."""
+    folder = os.environ.get("UI_SHOTS")
+    if not folder:
+        return
+    for scheme in ("light", "dark"):
+        page.emulate_media(color_scheme=scheme)
+        page.reload()
+        page.wait_for_selector(ready, timeout=10000)
+        page.wait_for_timeout(600)
+        for width in (1280, 1700):
+            page.set_viewport_size({"width": width, "height": 900})
+            tall = page.evaluate("Math.max(900, ...[...document.querySelectorAll('*')].map(e => e.scrollHeight))")
+            page.set_viewport_size({"width": width, "height": min(int(tall) + 40, 6000)})
+            page.wait_for_timeout(200)
+            page.screenshot(path=f"{folder}/{PREFIX}-{name}-{scheme}-{width}.png", full_page=True)
+    page.emulate_media(color_scheme="light")
+    page.set_viewport_size({"width": 1280, "height": 900})
 
 repo = Path(__file__).resolve().parents[2]
 SERVER = r"""
@@ -61,7 +83,8 @@ with tempfile.TemporaryDirectory() as folder:
             page.wait_for_selector(f"h1:has-text('{heading}')", timeout=10000)
             page.wait_for_selector(".topbar .chip.state:has-text('Connected')", timeout=10000)
             assert page.locator(".topbar .chip:has-text('Administrator')").count() == 1
-            assert page.locator(".topbar .brand:has-text('v0.1.1')").count() == 1
+            assert page.locator(".topbar .brand:has-text('v0.1.2')").count() == 1
+            shots(page, name)
         # Overview: this server, health warning, exit node in use.
         page.goto(f"{base}?n=10#/overview")
         page.wait_for_selector("text=100.64.0.1", timeout=10000)
