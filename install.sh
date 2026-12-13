@@ -1,6 +1,6 @@
 #!/bin/sh
 # Install or update Tailscale for Cockpit with the installer shared by every plugin in
-# this collection (cockpit-system's install-all.sh), for one Cockpit account:
+# this collection (cockpit-settings's install-all.sh), for one Cockpit account:
 #
 #   curl -fsSL https://github.com/rzv1dk/cockpit-tailscale/releases/latest/download/install.sh | sh
 #
@@ -23,6 +23,6 @@ SUDO=""
 [ "$(id -u)" = 0 ] || SUDO="sudo"
 tmp=$(mktemp)
 trap 'rm -f "$tmp"' EXIT INT TERM
-curl -fsSL --proto '=https' --tlsv1.2 -o "$tmp" "https://raw.githubusercontent.com/rzv1dk/cockpit-system/main/install-all.sh"
+curl -fsSL --proto '=https' --tlsv1.2 -o "$tmp" "https://raw.githubusercontent.com/rzv1dk/cockpit-settings/main/install-all.sh"
 sh -n "$tmp"
 $SUDO sh "$tmp" --user "$user" "$mode" "$PLUGIN"

@@ -4,7 +4,7 @@
     "tools": {
         "index": {
             "label": "Tailscale",
-            "order": 30,
+            "order": 34,
             "keywords": [
                 { "matches": ["tailscale", "vpn", "tailnet", "wireguard", "exit node", "magicdns", "mesh", "remote access"] }
             ]

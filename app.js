@@ -479,7 +479,7 @@ function aboutPanel() {
             fact("This page", `Tailscale for Cockpit ${TS.PLUGIN_VERSION}`),
             fact("Tailscale", S.status?.version || (S.installed === false ? "Not installed" : ""))),
             h("p", { class: "help" }, "Install, update and remove this page in ",
-                h("a", { href: "#", onclick: e => { e.preventDefault(); cockpit.jump("/cockpit-system/plugins") } }, "System → Plugins"),
+                h("a", { href: "#", onclick: e => { e.preventDefault(); cockpit.jump("/cockpit-settings/plugins") } }, "Settings → Plugins"),
                 ". Tailscale itself is updated with the server's packages.")));
 }
 

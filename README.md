@@ -20,7 +20,7 @@ The page runs the `tailscale` command, never through a shell: `tailscale status 
 
 ## Install
 
-The easiest way is **System → Plugins → Install** if you use [System](https://github.com/rzv1dk/cockpit-system), which also updates and removes it. From the command line, for the account you sign in to Cockpit with:
+The easiest way is **Settings → Plugins → Install** if you use [Settings](https://github.com/rzv1dk/cockpit-settings), which also updates and removes it. From the command line, for the account you sign in to Cockpit with:
 
 ```sh
 curl -fsSL https://github.com/rzv1dk/cockpit-tailscale/releases/latest/download/install.sh | sh

@@ -62,7 +62,7 @@ with tempfile.TemporaryDirectory() as folder:
             page.wait_for_selector(f"h1:has-text('{heading}')", timeout=10000)
             page.wait_for_selector(".topbar .chip.state:has-text('Connected')", timeout=10000)
             assert page.locator(".topbar .chip:has-text('Administrator')").count() == 1
-            assert page.locator(".topbar .brand:has-text('v0.1.0')").count() == 1
+            assert page.locator(".topbar .brand:has-text('v0.1.1')").count() == 1
         # Overview: this server, health warning, exit node in use.
         page.goto(f"{base}?n=10#/overview")
         page.wait_for_selector("text=100.64.0.1", timeout=10000)
@@ -112,7 +112,7 @@ with tempfile.TemporaryDirectory() as folder:
         page = open_page('window.tsMissing = true;')
         page.goto(f"{base}#/settings")
         page.wait_for_selector("text=Tailscale isn't installed", timeout=10000)
-        assert page.locator("text=System → Plugins").count() == 1
+        assert page.locator("text=Settings → Plugins").count() == 1
         page.close()
         browser.close()
     server.shutdown()
