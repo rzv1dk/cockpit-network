@@ -53,7 +53,7 @@ jobs:
           set -euo pipefail
           version=$(cat VERSION)
           mkdir -p build/stage/cockpit-network
-          install -m 0644 cockpit-kit.js plugin-update.js ts.js net.js app.js common.js firewall.js network.js app.css index.html manifest.json README.md VERSION LICENSE build/stage/cockpit-network/
+          install -m 0644 cockpit-kit.js plugin-update.js cockpit-kit.css ts.js net.js app.js common.js firewall.js network.js app.css index.html manifest.json README.md VERSION LICENSE build/stage/cockpit-network/
           install -m 0755 cockpit-network-runner build/stage/cockpit-network/
           tar -C build/stage --owner=0 --group=0 --numeric-owner -czf "build/cockpit-network-v${version}.tar.gz" cockpit-network
           install -m 0644 install.sh build/install.sh
