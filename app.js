@@ -24,6 +24,7 @@ function add(el, kids) {
 }
 
 const ICONS = {
+    logs: '<path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5M10 13h6M10 17h6"/>',
     network: '<path d="M12 3l8 3v6c0 4.5-3.4 8.2-8 9-4.6-.8-8-4.5-8-9V6z"/><path d="M8.5 12.5h7M12 9v7"/>',
     pulse: '<path d="M3 12h4l2-6 4 12 2-6h6"/>',
     chart: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
@@ -107,13 +108,9 @@ function switchIn(checked, onchange, disabled, label) {
         h("input", { type: "checkbox", checked, disabled, "aria-label": label, onchange: e => onchange(e.target.checked) }), h("span"));
 }
 
-function toast(msg, bad = false) {
-    let box = document.querySelector(".toasts");
-    if (!box) { box = h("div", { class: "toasts" }); document.body.append(box) }
-    const t = h("div", { class: `toast ${bad ? "bad" : ""}`, role: "status" }, msg);
-    box.append(t);
-    setTimeout(() => t.remove(), bad ? 10000 : 4000);
-}
+const toast = (msg, bad = false) => Kit.toast(msg, bad);
+/* The kit's styled confirm dialog: resolves true when confirmed. */
+const ask = (message, { title = "Are you sure?", label = "OK", danger = false } = {}) => Kit.confirm({ title, message, confirmLabel: label, danger });
 
 /* ---------------- modal ---------------- */
 
@@ -214,6 +211,7 @@ const NAV = [
     ["Protect", [["firewall", "Firewall", "shield"]]],
     ["Publish", [["forwarding", "Port forwarding", "forward"], ["proxy", "Proxy", "proxy"]]],
     ["Tailscale", [["tailscale", "Overview", "tailscale"], ["devices", "Devices", "devices"], ["tailscale-settings", "Settings", "gear"]]],
+    ["System", [["logs", "Logs", "logs"], ["settings", "Settings", "gear"]]],
 ];
 const TAILSCALE_PAGES = ["tailscale", "devices", "tailscale-settings"];
 
@@ -225,14 +223,7 @@ function forgetData() {
         serveLoaded: false, checks: null, rates: {}, counters: null, fw: null });
     S.err = {};
 }
-function lockedView() {
-    return h("div", { class: "locked" }, h("div", { class: "panel" },
-        h("div", { class: "panel-body" },
-            h("div", { class: "locked-icon" }, icon("lock")),
-            h("h1", {}, "Administrative access needed"),
-            h("p", {}, "Network shows and changes this server's network, firewall, forwarding, proxies and Tailscale, so it only opens with administrative access."),
-            h("p", { class: "sub" }, "Use Turn on administrative access (Limited access) in Cockpit's top bar. This page opens as soon as it's on."))));
-}
+const lockedView = () => Kit.lockScreen("Network", "shows and changes this server's network, firewall, forwarding, proxies and Tailscale");
 function render() {
     const active = document.activeElement;
     const fk = active?.dataset?.fk, pos = active?.selectionStart;
@@ -525,7 +516,7 @@ function authKeyPanel() {
         const value = key.value.trim();
         if (!/^tskey-/.test(value)) return toast("Paste an auth key that starts with tskey-.", true);
         const loggedIn = st && !["NeedsLogin", "NoState"].includes(st.state);
-        if (loggedIn && !window.confirm("Log this server in again with the key? If the key belongs to another tailnet, the server moves to it. If you reach Cockpit over Tailscale, this session may drop for a moment.")) return;
+        if (loggedIn && !await ask("Log this server in again with the key? If the key belongs to another tailnet, the server moves to it. If you reach Cockpit over Tailscale, this session may drop for a moment.")) return;
         S.busy.authKey = true; render();
         try {
             await NET.tailscaleKey({ key: value, hostname: name.value.trim() });
@@ -585,6 +576,8 @@ function loadPage() {
     if (S.page === "firewall" && S.admin === true) void loadFirewall();
     if (S.page === "forwarding") void loadForwarding();
     if (S.page === "proxy") void loadProxy();
+    if (S.page === "logs") void loadLogs();
+    if (S.page === "settings") void loadAbout();
 }
 function route() {
     const p = cockpit.location.path[0];

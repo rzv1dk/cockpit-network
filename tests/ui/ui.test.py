@@ -44,7 +44,7 @@ window.stubFiles = window.stubFiles || {};
 Object.defineProperty(window.stubFiles, "/proc/net/dev", { get() { ticks++; return "Inter-|\n face |\n" +
     `  eth0: ${1000000 + ticks * 250000} 0 0 0 0 0 0 0 ${500000 + ticks * 40000} 0 0 0 0 0 0 0\n` +
     `tailscale0: ${2000 + ticks * 1000} 0 0 0 0 0 0 0 ${1000 + ticks * 500} 0 0 0 0 0 0 0\n    lo: 10 0 0 0 0 0 0 0 10 0 0 0 0 0 0 0\n` } });
-const NETSTATUS = {hostname: "homeserver", fqdn: "homeserver.lan", forwarding: false, timezone: "Etc/UTC", tailscale: true, version: "1.2.0",
+const NETSTATUS = {hostname: "homeserver", fqdn: "homeserver.lan", forwarding: false, timezone: "Etc/UTC", tailscale: true, version: "1.3.0",
   routes: [{gateway: "192.0.2.1", dev: "eth0", family: "IPv4"}], dns: [{server: "192.0.2.1", scope: "eth0"}, {server: "1.1.1.1", scope: "Global"}],
   interfaces: [
    {name: "lo", kind: "Loopback", state: "unknown", up: true, mac: "", mtu: 65536, speed: null, addresses: [{address: "127.0.0.1", prefix: 8, family: "inet", scope: "host"}], rx: 10, tx: 10, rxErrors: 0, txErrors: 0},
@@ -78,6 +78,7 @@ const FW = {installed: true, canInstall: true, firewalld: false, active: true, c
             rule("AllowTailscaleCockpit", 120, "inbound", "allow", "9090", "tcp", {kind: "tag", tag: "Tailscale"})],
     foreign: [{spec: "route allow in on wg0 out on eth0", route: true, comment: "", fromApp: ""}], ports: [{port: 22, proto: "tcp", process: "sshd", addresses: ["all"], allowed: "anywhere"}],
     blocked: [{at: NOW - 60, from: "203.0.113.50", to: "192.0.2.10", proto: "tcp", port: "3389", iface: "eth0"}]};
+window.kitTestConfirm = q => { (window.confirmed = window.confirmed || []).push(q.title); return true; };
 window.stubSpawn = (argv, input, opts) => {
     argv = argv[0] === "timeout" ? argv.slice(2) : argv;
     window.ranCommands.push({ argv, admin: opts.superuser === "require", input });
@@ -91,8 +92,15 @@ window.stubSpawn = (argv, input, opts) => {
         if (c === "connections") return JSON.stringify(CONNS);
         if (c === "checks") return JSON.stringify({publicIp: "203.0.113.77", at: NOW, checks: [{check: "Gateway", target: "192.0.2.1", ok: true, detail: "0.4 ms average"},
             {check: "Internet (1.1.1.1)", target: "1.1.1.1", ok: true, detail: "11.2 ms average"}, {check: "DNS", target: "one.one.one.one", ok: true, detail: "answered in 9 ms"},
-            {check: "HTTPS", target: "one.one.one.one", ok: true, detail: "public address 203.0.113.77 (AU)"}]});
+            {check: "HTTPS", target: "one.one.one.one", ok: true, detail: "public address 203.0.113.77"}]});
         if (c === "forwarding") return JSON.stringify(FWD);
+        if (c === "logs") { window.logArgs = argv.slice(2); return JSON.stringify({timezone: "Etc/UTC", hours: 24, truncated: false, entries: [
+            {at: NOW - 300, type: "change", level: "info", title: "Firewall: added rule Allow-HTTPS", message: "by tester", ref: "20261215T101500Z-0a1b2c3d"},
+            {at: NOW - 600, type: "service", level: "error", title: "caddy failed", message: "caddy.service: Failed with result 'exit-code'."},
+            {at: NOW - 900, type: "firewall", level: "warning", title: "Blocked TCP from 198.51.100.20 to port 22", message: "IN=eth0 SRC=198.51.100.20 DPT=22"}]}); }
+        if (c === "log") return JSON.stringify({text: "added rule Allow-HTTPS\nBy: tester\n"});
+        if (c === "about") return JSON.stringify({version: NETSTATUS.version, runner: "/usr/local/sbin/cockpit-network-runner", settings: "/etc/cockpit-network",
+            state: "/var/lib/cockpit-network", logs: "/var/log/cockpit-network", timezone: "Etc/UTC", systemd: true, notify: true});
         if (c === "proxy") return JSON.stringify(PROXY);
         if (c === "firewall") return JSON.stringify(FW);
         if (c === "forwarding-change" || c === "proxy-change" || c === "firewall-rules" || c === "tailscale-key") { (window.changes = window.changes || []).push({c, req}); return JSON.stringify({changed: "done"}); }
@@ -108,7 +116,7 @@ window.stubSpawn = (argv, input, opts) => {
 };
 """
 PAGES = {"status": "Overview", "usage": "Usage", "firewall": "Firewall", "forwarding": "Port forwarding", "proxy": "Proxy",
-         "tailscale": "Overview", "devices": "Devices", "tailscale-settings": "Settings"}
+         "tailscale": "Overview", "devices": "Devices", "tailscale-settings": "Settings", "logs": "Logs", "settings": "Settings"}
 
 with tempfile.TemporaryDirectory() as folder:
     web = Path(folder)
@@ -154,6 +162,29 @@ with tempfile.TemporaryDirectory() as folder:
             assert (page.locator(".topbar .chip.state").count() == 1) == (name in ("tailscale", "devices", "tailscale-settings"))
             page.wait_for_timeout(300)
             shots(page, name)
+        # Logs: Network's changes with details, its services and the firewall's blocks, filtered by type.
+        page.goto(f"{base}?n=17#/logs")
+        page.wait_for_selector(".log-table >> text=caddy failed", timeout=10000)
+        assert page.evaluate("window.logArgs") == ["24"] and page.locator(".log-table tbody tr").count() == 3
+        page.click(".seg button:text-is('Firewall')")
+        assert page.locator(".log-table tbody tr").count() == 1
+        page.click(".seg button:text-is('All')")
+        page.click(".log-table button:text-is('Details')")
+        page.wait_for_selector(".modal pre:has-text('By: tester')", timeout=10000)
+        page.click(".modal button:text-is('Close')")
+        # Settings: About and the link to the shared notifications.
+        page.goto(f"{base}?n=18#/settings")
+        page.wait_for_selector(".about-grid .mono:has-text('/var/log/cockpit-network')", timeout=10000)
+        assert page.locator(".sidebar .sec:text-is('System')").count() == 1
+        # Deleting a rule asks with the kit's dialog: Cancel keeps it.
+        page.goto(f"{base}?n=18b#/forwarding")
+        page.evaluate("delete window.kitTestConfirm")
+        page.wait_for_selector(".panel button:text-is('Delete')", timeout=10000)
+        before = len(page.evaluate("window.changes || []"))
+        page.locator(".panel button:text-is('Delete')").first.click()
+        page.click(".ck-dialog button.ck-cancel")
+        page.wait_for_timeout(300)
+        assert len(page.evaluate("window.changes || []")) == before, "cancelled: nothing changed"
         # The Overview's version panel: GitHub has a newer version; Update now runs the installer for this plugin only.
         page.goto(f"{base}?n=19#/status")
         page.wait_for_selector(".pu >> text=Update available: v9.9.9 (main branch)", timeout=10000)
@@ -339,13 +370,13 @@ with tempfile.TemporaryDirectory() as folder:
         before = len(commands(page, ["tailscale", "set"]))
         page.fill("[data-fk=routes]", "192.0.2.0/24, 10.0.0.0/33")
         page.click("button:has-text('Save')")
-        page.wait_for_selector(".toast.bad:has-text('not a network')", timeout=5000)
+        page.wait_for_selector(".ck-toast.bad:has-text('not a network')", timeout=5000)
         assert len(commands(page, ["tailscale", "set"])) == before, "an invalid route ran nothing"
         page.fill("[data-fk=routes]", "192.0.2.0/24, 10.0.0.0/8")
         page.click("button:has-text('Save')")
         page.wait_for_function("window.ranCommands.some(c => c.argv.join(' ') === 'tailscale set --advertise-routes=192.0.2.0/24,10.0.0.0/8')", timeout=5000)
         # Auth key: logging in again with a key from the admin console; the key is cleared afterwards.
-        assert page.locator(".panel:has-text('About') >> text=Network 1.2.0").count() == 1
+        assert page.locator(".panel:has-text('About') >> text=Network 1.3.0").count() == 1
         page.fill("[data-fk=authkey]", "tskey-auth-kTEST123-abcdefghijklmnop")
         page.fill("[data-fk=authname]", "nas-2")
         page.click("button:has-text('Log in again with key')")
@@ -369,10 +400,10 @@ with tempfile.TemporaryDirectory() as folder:
         page.wait_for_selector("text=isn't logged in to Tailscale", timeout=10000)
         page.close()
         page = open_page('window.tsMissing = true;')
-        page.goto(f"{base}#/settings")
+        page.goto(f"{base}#/tailscale-settings")
         page.wait_for_selector("text=Tailscale isn't installed", timeout=10000)
         page.close()
         browser.close()
     server.shutdown()
     assert not errors, "\n".join(errors)
-print("All 8 Network pages drew without errors; live traffic, checks, usage, port forwarding, web/TCP/Tailscale proxies, firewall and the Tailscale pages work.")
+print("All 10 Network pages drew without errors; Logs (changes, services, firewall) and Settings, live traffic, checks, usage, port forwarding, web/TCP/Tailscale proxies, firewall and the Tailscale pages work.")

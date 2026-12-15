@@ -20,7 +20,7 @@ import urllib.parse
 import uuid
 from pathlib import Path
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 RUNNER = "/usr/local/sbin/cockpit-network-runner"
 ETC = Path("/etc/cockpit-network")
 STATE = Path("/var/lib/cockpit-network")
@@ -1657,6 +1657,82 @@ def tailscale_key(request):
     return {"changed": "logged in with the key"}
 
 
+# ---------- Logs: Network's own changes, its services' failures, and what the firewall blocked ----------
+LOG_HOURS = (1, 6, 24, 168, 720)
+
+
+def journal_json(args, limit):
+    done = tool(["journalctl", "--no-pager", "-o", "json", "-n", str(limit),
+                 "--output-fields=MESSAGE,UNIT,_SYSTEMD_UNIT,JOB_RESULT,SYSLOG_IDENTIFIER", *args], timeout=60)
+    for line in done.stdout.splitlines():
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        message = e.get("MESSAGE") or ""
+        if isinstance(message, list):
+            message = bytes(b for b in message if isinstance(b, int)).decode("utf-8", "replace")
+        e["MESSAGE"] = message
+        e["at"] = int(int(e.get("__REALTIME_TIMESTAMP", 0)) / 1e6)
+        yield e
+
+
+def activity(hours):
+    if hours not in LOG_HOURS:
+        raise RuntimeError("Invalid log filter.")
+    since = int(time.time()) - hours * 3600
+    entries = []
+    for p in sorted(LOGS.glob("*.json"), key=lambda p: p.name, reverse=True)[:1500] if LOGS.is_dir() else []:
+        if p.is_symlink() or not RUN_ID.fullmatch(p.stem):
+            continue
+        try:
+            record = json.loads(p.read_text())
+            at = int(datetime.datetime.fromisoformat(record["started"]).timestamp())
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        if at < since:
+            break
+        failed = record.get("status") in ("failed", "interrupted")
+        entries.append({"at": at, "type": "change", "level": "error" if failed else "info", "title": str(record.get("action", ""))[:200],
+                        "message": " · ".join(filter(None, [f"by {record['user']}" if record.get("user") else "", record.get("error", "")]))[:300],
+                        "ref": record.get("id")})
+    if has_systemd():
+        units = ["caddy.service", "tailscaled.service", "vnstat.service", "cockpit-network-*"]
+        for e in journal_json([f"--since=@{since}", *[a for u in units for a in ("-u", u)]], 1500):
+            unit, message = e.get("UNIT") or e.get("_SYSTEMD_UNIT") or "", e["MESSAGE"]
+            failed = e.get("JOB_RESULT") == "failed" or "Failed with result" in message
+            started = e.get("JOB_RESULT") == "done" and message.startswith(("Started", "Reloaded"))
+            if unit and (failed or started):
+                entries.append({"at": e["at"], "type": "service", "level": "error" if failed else "info",
+                                "title": f"{unit.removesuffix('.service')} {'failed' if failed else 'started' if message.startswith('Started') else 'reloaded'}",
+                                "message": message[:300]})
+        for e in journal_json(["-k", f"--since=@{since}", "-g", "UFW (BLOCK|LIMIT)"], 300):
+            f = dict(re.findall(r"(\w+)=(\S*)", e["MESSAGE"]))
+            entries.append({"at": e["at"], "type": "firewall", "level": "warning",
+                            "title": f"Blocked {f.get('PROTO', '').upper()} from {f.get('SRC', '?')} to port {f.get('DPT', '?')}",
+                            "message": " ".join(f"{k}={v}" for k, v in f.items() if k in ("IN", "SRC", "DST", "PROTO", "DPT"))})
+    entries.sort(key=lambda e: e["at"], reverse=True)
+    return {"entries": entries[:1000], "truncated": len(entries) > 1000, "timezone": server_timezone(), "hours": hours}
+
+
+def read_log(ident):
+    if not RUN_ID.fullmatch(ident or ""):
+        raise RuntimeError("Invalid log ID.")
+    p = LOGS / (ident + ".log")
+    if p.is_symlink() or not p.is_file():
+        raise RuntimeError("Log is unavailable.")
+    with p.open("rb") as f:
+        f.seek(0, os.SEEK_END)
+        f.seek(max(0, f.tell() - 128 * 1024))
+        return {"text": f.read().decode("utf-8", "replace")}
+
+
+def about():
+    return {"version": VERSION, "runner": RUNNER, "settings": str(ETC), "state": str(STATE), "logs": str(LOGS),
+            "timezone": server_timezone(), "systemd": has_systemd(),
+            "notify": Path("/usr/local/sbin/cockpit-notify").is_file()}
+
+
 def main(args):
     admin_only = not (args[:1] in (["status"], ["usage"]))
     if admin_only and os.geteuid() != 0:
@@ -1681,13 +1757,19 @@ def main(args):
         return with_request[args[0]](request)
     if args == ["version"]:
         return {"version": VERSION}
+    if args == ["about"]:
+        return about()
+    if len(args) == 2 and args[0] == "logs" and args[1].isdigit():
+        return activity(int(args[1]))
+    if len(args) == 2 and args[0] == "log":
+        return read_log(args[1])
     raise RuntimeError("Unknown command.")
 
 
 if __name__ == "__main__":
     try:
         lock = None
-        if sys.argv[1:2] and sys.argv[1] not in ("status", "usage", "version", "firewall", "forwarding", "proxy", "connections", "checks"):
+        if sys.argv[1:2] and sys.argv[1] not in ("status", "usage", "version", "firewall", "forwarding", "proxy", "connections", "checks", "logs", "log", "about"):
             ensure()
             lock = open(STATE / "lock", "w")
             fcntl.flock(lock, fcntl.LOCK_EX)

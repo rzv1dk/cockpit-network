@@ -37,6 +37,9 @@ const NET = (() => {
 
     return {
         RUNNER, counters,
+        logs: hours => { if (![1, 6, 24, 168, 720].includes(hours)) throw new Error("Invalid log filter."); return call(["logs", String(hours)]) },
+        log: id => { if (!/^\d{8}T\d{6}Z-[0-9a-f]{8}$/.test(id || "")) throw new Error("Invalid log ID."); return call(["log", id]) },
+        about: () => call(["about"]),
         status: () => call(["status"], { admin: false }),
         checks: () => call(["checks"]),
         usage: () => call(["usage"], { admin: false }),

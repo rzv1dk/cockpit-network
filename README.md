@@ -8,6 +8,14 @@ A [Cockpit](https://cockpit-project.org/) page for a server's network: what it i
 
 The host name, default gateway, name servers, IP forwarding and, after **Run checks**, the public address. **Interfaces** lists each network interface with its addresses, state, speed, live traffic in and out (measured every 2 seconds while Network is open), a graph with its peak over the last 1, 2, 5, 10 or 30 minutes (chosen in the column's dropdown and remembered; history builds up while Network is open on any page), and the totals since start. Loopback and link-local addresses are hidden unless asked for. **Connectivity checks** pings the gateway and 1.1.1.1, looks up a name, and makes an HTTPS request to one.one.one.one (Cloudflare), which also gives the server's public address; nothing is sent until you run them. Interfaces themselves are configured in Cockpit's own Networking page. **Version** (at the bottom) shows the installed version and the newest on GitHub (the latest release, or the main branch if it is newer; checked once an hour, or on **Check again**). When a newer one is there, **Update now** installs it with the Updates plugin's installer and shows its output; then **Reload Cockpit** loads it. Updating needs [Updates](https://github.com/rzv1dk/cockpit-settings) installed.
 
+### Logs
+
+Every change made in Network (firewall rules, forwarding, proxies, Tailscale), with who made it and a **Details** record; its services starting and failing (Caddy, the TCP/UDP proxies, port forwarding, tailscaled, vnStat); and connections the firewall blocked. Filter by type and time and search. Changes from every plugin, sign-ins and the whole journal are together in Updates > Logs.
+
+### Settings
+
+**Alerts** links to Updates' Notifications, which can tell you when the firewall is turned off. **About** shows the versions and where Network keeps its settings, state and change records.
+
 ### Usage
 
 **Usage history** shows data received (in) and sent (out) per interface as side-by-side columns on one byte axis, for the last 6 hours (5-minute steps), 24 hours, 30 days or 12 months, from [vnStat](https://humdi.net/vnstat/) (offered for install from Ubuntu's packages if missing; it keeps counting across restarts). Above the chart: the totals in and out, the average per period and the busiest period. Hover or tab to a period for its exact figures; **Show table** lists every value. The period still being counted is drawn lighter. **Connections** lists the programs talking to other machines right now, with whom and on which ports.

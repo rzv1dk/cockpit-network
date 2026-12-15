@@ -18,7 +18,7 @@ async function fwDo(call, done) {
         try { result = await call({}) }
         catch (e) {
             if (!String(e.message).startsWith("LOCKOUT:")) throw e;
-            if (!window.confirm(`${e.message.slice(9)}\n\nOnly continue if you can reach this server another way (a console, or a rule for your own address). Continue?`)) return;
+            if (!await ask(`${e.message.slice(9)}\n\nOnly continue if you can reach this server another way (a console, or a rule for your own address).`, { title: "You could lose access", label: "Continue anyway", danger: true })) return;
             result = await call({ acceptLockout: true });
         }
         if (done) toast(typeof done === "function" ? done(result) : done);
@@ -51,8 +51,8 @@ function defaultRules(fw, direction) {
 }
 function nsgRow(fw, r) {
     const busy = state.fwWorking;
-    const del = () => {
-        if (!window.confirm(`Delete the ${r.direction} rule ${r.name} (priority ${r.priority})?`)) return;
+    const del = async () => {
+        if (!await ask(`The ${r.direction} rule ${r.name} (priority ${r.priority}) is deleted.`, { title: `Delete ${r.name}`, label: "Delete", danger: true })) return;
         void fwDo(extra => NET.firewallRules({ op: "delete", name: r.name, ...extra }), `Deleted ${r.name}.`);
     };
     const off = r.enabled === false;
@@ -108,8 +108,8 @@ function firewallPage() {
                     r => r.added.length ? `The firewall is on. Added: ${r.added.join(", ")}.` : "The firewall is on.");
             });
     };
-    const turnOff = () => {
-        if (!window.confirm("Turn the firewall off? All traffic is allowed until it is turned on again. The rules are kept.")) return;
+    const turnOff = async () => {
+        if (!await ask("All traffic is allowed until it is turned on again. The rules are kept.", { title: "Turn the firewall off", label: "Turn off", danger: true })) return;
         void fwDo(() => NET.firewallDisable(), "The firewall is off. Rules are kept.");
     };
     return [
@@ -154,12 +154,12 @@ function firewallPage() {
                 h("td", { class: "mono" }, `ufw ${r.spec}`), h("td", {}, r.route ? h("span", { class: "sub" }, "Routed (forwarding)") : r.fromApp ? h("span", { class: "sub" }, "Uses an application profile as the source") : ""),
                 h("td", { class: "act" }, h("div", { class: "row-actions" },
                     button("Edit", () => otherRuleEditor(r), { disabled: state.fwWorking }),
-                    button("Delete", () => {
-                        if (!window.confirm(`Delete this ufw rule?\n\nufw ${r.spec}`)) return;
+                    button("Delete", async () => {
+                        if (!await ask(`ufw ${r.spec}`, { title: "Delete this ufw rule", label: "Delete", danger: true })) return;
                         void fwDo(extra => NET.firewallRules({ op: "delete-other", spec: r.spec, ...extra }), "Deleted the ufw rule.");
                     }, { kind: "danger", disabled: state.fwWorking }))))))),
-            h("div", { class: "toolbar" }, button("Import as security rules", () => {
-                if (!window.confirm(`Turn ${fw.foreign.length} ufw rules into security rules (priorities after the existing ones, same order), so you can edit them here? Traffic is handled the same way afterwards.`)) return;
+            h("div", { class: "toolbar" }, button("Import as security rules", async () => {
+                if (!await ask(`Turn ${fw.foreign.length} ufw rules into security rules (priorities after the existing ones, same order), so you can edit them here? Traffic is handled the same way afterwards.`)) return;
                 void fwDo(extra => NET.firewallRules({ op: "import", ...extra }), r => `Done: ${r.changed}.`);
             }, { disabled: state.fwWorking })),
             h("p", { class: "help" }, "Import keeps each rule's action (including Limit and Reject), logging and order; application profiles become their ports. Routed (forwarding) rules can't be security rules and stay here, where they can be edited or deleted.")) : null,
@@ -280,13 +280,13 @@ function fwImport(fw) {
     const row = (label, ...control) => h("div", { class: "frow" }, h("label", { class: "lbl" }, label), h("div", { class: "ctl" }, ...control));
     modal("Import security rules", h("div", { class: "form" }, row("File", file), row("", preview), row("How", mode), row("", defaultsRow)), "Import", async () => {
         if (!parsed || !parsed.rules.length) throw new Error("Choose a file with rules first.");
-        if (mode.value === "replace" && !window.confirm(`Replace all ${fw.rules.length} existing rules with the ${parsed.rules.length} in the file?`)) throw new Error("Not imported.");
+        if (mode.value === "replace" && !await ask(`All ${fw.rules.length} existing rules are replaced with the ${parsed.rules.length} in the file.`, { title: "Replace all rules", label: "Replace", danger: true })) throw new Error("Not imported.");
         const send = extra => NET.firewallRules({ op: "load", mode: mode.value, rules: parsed.rules, ...extra });
         let result;
         try { result = await send({}) }
         catch (e) {
             if (!String(e.message).startsWith("LOCKOUT:")) throw e;
-            if (!window.confirm(`${e.message.slice(9)}\n\nOnly continue if you can reach this server another way. Continue?`)) throw new Error("Not imported.");
+            if (!await ask(`${e.message.slice(9)}\n\nOnly continue if you can reach this server another way.`, { title: "You could lose access", label: "Continue anyway", danger: true })) throw new Error("Not imported.");
             result = await send({ acceptLockout: true });
         }
         if (withDefaults.checked && parsed.defaults) await NET.firewallSettings({ ...parsed.defaults, acceptLockout: true });
@@ -372,7 +372,7 @@ function nsgEditor(fw, r, preset = {}) {
         try { result = await NET.firewallRules({ op: "save", old: r?.name, rule }) }
         catch (e) {
             if (!String(e.message).startsWith("LOCKOUT:")) throw e;
-            if (!window.confirm(`${e.message.slice(9)}\n\nOnly continue if you can reach this server another way. Continue?`)) throw new Error("Not saved.");
+            if (!await ask(`${e.message.slice(9)}\n\nOnly continue if you can reach this server another way.`, { title: "You could lose access", label: "Continue anyway", danger: true })) throw new Error("Not saved.");
             result = await NET.firewallRules({ op: "save", old: r?.name, rule, acceptLockout: true });
         }
         toast(`Saved ${rule.name}: ${result.changed}.`);
@@ -395,7 +395,7 @@ function otherRuleEditor(r) {
         try { result = await send({}) }
         catch (e) {
             if (!String(e.message).startsWith("LOCKOUT:")) throw e;
-            if (!window.confirm(`${e.message.slice(9)}\n\nOnly continue if you can reach this server another way. Continue?`)) throw new Error("Not saved.");
+            if (!await ask(`${e.message.slice(9)}\n\nOnly continue if you can reach this server another way.`, { title: "You could lose access", label: "Continue anyway", danger: true })) throw new Error("Not saved.");
             result = await send({ acceptLockout: true });
         }
         toast(result.changed === "nothing changed" ? "Nothing changed." : "Saved the ufw rule.");

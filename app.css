@@ -151,7 +151,7 @@ table.grid .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, m
 .iconbtn:hover { background: var(--panel-2); border-color: var(--line); }
 .iconbtn.danger:hover { color: var(--bad); }
 
-input[type=text], input[type=password], input[type=search], select, textarea {
+input[type=text], input[type=password], input[type=search], input[type=url], input[type=number], select, textarea {
     height: 30px; padding: 0 8px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel); min-width: 0;
 }
 textarea { height: auto; padding: 6px 8px; }
@@ -554,3 +554,12 @@ html.dark { --series-in: #338ced; --series-out: #e76624; }
 .locked h1 { font-size: 20px; margin: 8px 0; }
 .locked p { margin: 8px 0; }
 .locked-icon svg { width: 36px; height: 36px; color: var(--muted); }
+.log-table col.c-logwhen { width: 9.5rem; } .log-table col.c-logtype { width: 9rem; }
+.log-table td.nowrap { white-space: nowrap; }
+.log-table tr.log-error td { background: color-mix(in srgb, var(--bad, #c9302c) 6%, transparent); }
+.linkbtn { background: none; border: 0; padding: 0; margin-top: 2px; color: var(--accent); cursor: pointer; font: inherit; font-size: 12px; }
+.linkbtn:hover { text-decoration: underline; }
+.log-toolbar { display: flex; flex-wrap: nowrap; align-items: center; gap: 8px; }
+.log-toolbar input[type=search] { width: 220px; }
+.about-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px 24px; margin-bottom: 8px; }
+.about-row .mono { word-break: break-all; }

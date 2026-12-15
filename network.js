@@ -355,7 +355,7 @@ PAGES.forwarding = () => {
                         h("td", { class: "act" }, h("div", { class: "row-actions" },
                             button("Edit", () => fwdEditor(f, r), { disabled: busy }),
                             button(off ? "Enable" : "Disable", () => void fwdDo(() => NET.forwardingChange({ op: "toggle", name: r.name, enabled: off }), `${off ? "Enabled" : "Disabled"} ${r.name}.`), { disabled: busy }),
-                            button("Delete", () => { if (window.confirm(`Delete ${r.name}?`)) void fwdDo(() => NET.forwardingChange({ op: "delete", name: r.name }), `Deleted ${r.name}.`) }, { kind: "danger", disabled: busy }))));
+                            button("Delete", async () => { if (await ask("", { title: `Delete ${r.name}`, label: "Delete", danger: true })) void fwdDo(() => NET.forwardingChange({ op: "delete", name: r.name }), `Deleted ${r.name}.`) }, { kind: "danger", disabled: busy }))));
                 }))) : h("p", { class: "empty" }, "No port forwarding yet. Add redirects a port or forwards it to another machine."),
             h("p", { class: "help" }, `The rules are an nftables table (inet cockpit_network) loaded at start-up by cockpit-network-forwarding.service. IP forwarding is ${f.forwarding ? "on" : "off"}; Forward rules turn it on.`))];
 };
@@ -451,7 +451,7 @@ PAGES.proxy = () => {
     const actions = (kind, item, edit) => h("div", { class: "row-actions" },
         button("Edit", edit, { disabled: busy }),
         button(item.enabled === false ? "Enable" : "Disable", () => void proxyDo(() => NET.proxyChange({ op: "toggle", kind, name: item.name, enabled: item.enabled === false }), `${item.enabled === false ? "Enabled" : "Disabled"} ${item.name}.`), { disabled: busy }),
-        button("Delete", () => { if (window.confirm(`Delete ${item.name}?`)) void proxyDo(() => NET.proxyChange({ op: "delete", kind, name: item.name }), `Deleted ${item.name}.`) }, { kind: "danger", disabled: busy }));
+        button("Delete", async () => { if (await ask("", { title: `Delete ${item.name}`, label: "Delete", danger: true })) void proxyDo(() => NET.proxyChange({ op: "delete", kind, name: item.name }), `Deleted ${item.name}.`) }, { kind: "danger", disabled: busy }));
     const install = (what, call) => button(S.busy.proxy ? "Installing…" : `Install ${what}`, () => void proxyDo(call, `Installed ${what}.`), { kind: "primary", disabled: busy || !p.canInstall });
     const ts = S.installed && S.status?.state === "Running";
     if (ts && !S.serveLoaded) void loadServe();  // Tailscale's status can arrive after this page's own data
@@ -479,7 +479,7 @@ PAGES.proxy = () => {
                         h("td", { class: "mono" }, e.url || `${e.kind} ${e.port}${e.path}`),
                         h("td", { class: "mono" }, e.target),
                         h("td", {}, e.funnel ? badge("Internet (Funnel)", "warn") : badge("Tailnet", "info")),
-                        h("td", { class: "act" }, button("Stop sharing", () => { if (window.confirm(`Stop sharing ${e.url || e.port}?`)) void doChange("proxy", () => TS.serveRemove(e), "Stopped sharing.", loadServe) }, { kind: "danger", disabled: busy })))))) : h("p", { class: "empty" }, "Nothing shared yet.")]),
+                        h("td", { class: "act" }, button("Stop sharing", async () => { if (await ask("", { title: `Stop sharing ${e.url || e.port}`, label: "Stop sharing", danger: true })) void doChange("proxy", () => TS.serveRemove(e), "Stopped sharing.", loadServe) }, { kind: "danger", disabled: busy })))))) : h("p", { class: "empty" }, "Nothing shared yet.")]),
         panel("TCP and UDP proxies",
             !p.socat ? [h("p", {}, "TCP and UDP proxies use socat, a small relay from Ubuntu's packages. Each proxy runs as its own service."), h("div", { class: "toolbar" }, install("socat", () => NET.socatInstall()))] : [
                 h("div", { class: "toolbar" }, h("span", { class: "spacer" }), button("Add", () => tcpEditor(p, null), { kind: "primary", disabled: busy })),
@@ -490,4 +490,82 @@ PAGES.proxy = () => {
                         h("td", { class: "mono" }, `${t.host}:${t.toPort}`),
                         h("td", {}, t.enabled === false ? badge("Disabled") : t.state === "active" ? badge("Running", "ok") : badge(t.state, "bad")),
                         h("td", { class: "act" }, actions("tcp", t, () => tcpEditor(p, t))))))) : h("p", { class: "empty" }, "No TCP or UDP proxies yet.")])];
+};
+
+/* ---------------- Logs: Network's changes, its services, and what the firewall blocked ---------------- */
+const NET_LOG_TYPES = { all: "All", change: "Changes", service: "Services", firewall: "Firewall" };
+const NET_TYPE_BADGES = { change: ["Change", "info"], service: ["Service", ""], firewall: ["Firewall", "warn"] };
+const NET_LOG_HOURS = [[1, "Last hour"], [6, "6 hours"], [24, "24 hours"], [168, "7 days"], [720, "30 days"]];
+async function loadLogs() {
+    if (S.busy.logs) return;
+    S.busy.logs = true; render();
+    try { S.logs = await NET.logs(S.logHours || 24); S.err.logs = "" }
+    catch (e) { S.err.logs = e.message }
+    finally { S.busy.logs = false; render() }
+}
+async function showChangeLog(entry) {
+    const out = h("pre", { class: "task-output" }, "Loading…");
+    modal(entry.title, out, null, null);
+    try { out.textContent = (await NET.log(entry.ref)).text } catch (e) { out.textContent = e.message }
+}
+PAGES.logs = () => {
+    const data = S.logs, type = S.logType || "all", q = (S.logSearch || "").trim().toLowerCase();
+    const list = (data?.entries || []).filter(e => (type === "all" || e.type === type) && (!q || `${e.title} ${e.message}`.toLowerCase().includes(q)));
+    const zone = data?.timezone;
+    const when = at => new Date(at * 1000).toLocaleString([], { timeZone: zone || undefined, day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+    return [
+        pageHead("Logs", "Every change made in Network with who made it, its services starting and failing, and what the firewall blocked."),
+        zone ? h("p", { class: "help zone-note" }, `Times are in the server's time zone, ${zone}.`) : null,
+        S.err.logs ? h("div", { class: "banner bad" }, h("div", { class: "txt" }, S.err.logs)) : null,
+        panel("Activity",
+            h("div", { class: "toolbar log-toolbar" },
+                h("div", { class: "seg", role: "group", "aria-label": "Show" }, Object.entries(NET_LOG_TYPES).map(([key, label]) =>
+                    h("button", { type: "button", class: `btn ${type === key ? "on" : ""}`, "aria-pressed": String(type === key),
+                        onclick: () => { S.logType = key; render() } }, label))),
+                h("select", { "aria-label": "Time", onchange: e => { S.logHours = Number(e.target.value); void loadLogs() } },
+                    NET_LOG_HOURS.map(([v, l]) => h("option", { value: v, selected: v === (S.logHours || 24) ? "" : null }, l))),
+                h("input", { type: "search", placeholder: "Search", value: S.logSearch || "", "aria-label": "Search logs", "data-fk": "logsearch",
+                    oninput: e => { S.logSearch = e.target.value; render() } }),
+                h("span", { class: "spacer" }),
+                button(S.busy.logs ? "Loading…" : "Refresh", () => void loadLogs(), { disabled: S.busy.logs })),
+            !data ? h("p", {}, S.busy.logs ? "Loading…" : "")
+                : list.length ? h("table", { class: "grid log-table" },
+                    h("colgroup", {}, h("col", { class: "c-logwhen" }), h("col", { class: "c-logtype" }), h("col")),
+                    h("thead", {}, h("tr", {}, h("th", {}, "When"), h("th", {}, "Type"), h("th", {}, "What"))),
+                    h("tbody", {}, list.slice(0, 500).map(e => h("tr", { class: e.level === "error" ? "log-error" : "" },
+                        h("td", { class: "nowrap" }, when(e.at)),
+                        h("td", {}, badge(...NET_TYPE_BADGES[e.type]), e.level === "error" ? [" ", badge("Failed", "bad")] : null),
+                        h("td", {}, h("div", { class: "name" }, e.title),
+                            e.message ? h("div", { class: "sub" }, e.message) : null,
+                            e.ref ? h("button", { type: "button", class: "linkbtn", onclick: () => void showChangeLog(e) }, "Details") : null)))))
+                : h("p", { class: "empty" }, "Nothing in this time range."),
+            data?.truncated || list.length > 500 ? h("p", { class: "help" }, "Showing the newest 500 entries. Choose a shorter time or search to narrow it.") : null),
+        h("p", { class: "help" }, "Changes from every plugin, sign-ins and the whole system journal are together in Updates > Logs."),
+    ];
+};
+
+/* ---------------- Settings: alerts, and where Network keeps things ---------------- */
+async function loadAbout() {
+    try { S.about = await NET.about() } catch (e) { S.about = { error: e.message } }
+    render();
+}
+PAGES.settings = () => {
+    const a = S.about;
+    const row = (label, value) => h("div", { class: "about-row" }, h("div", { class: "sub" }, label), h("div", { class: "mono" }, value || "—"));
+    return [
+        pageHead("Settings", "Alerts, and where Network keeps its settings and records. Tailscale's own options are under Tailscale > Settings."),
+        panel("Alerts", h("p", {}, "Updates' notifications can tell you when the firewall is turned off, with the other plugins' alerts (Updates > Settings > Notifications)."),
+            a && a.notify === false ? h("p", { class: "help" }, "Updates' notification helper isn't installed; update Updates to add it.") : null,
+            h("div", { class: "toolbar" }, button("Open Notifications", () => cockpit.jump("/cockpit-settings/settings")))),
+        panel("About",
+            a?.error ? h("div", { class: "banner bad" }, h("div", { class: "txt" }, a.error)) : null,
+            h("div", { class: "about-grid" },
+                row("This page", `Network ${TS.PLUGIN_VERSION}`),
+                row("Helper", a ? `${a.runner || ""}${a.version ? ` (${a.version})` : ""}` : "Loading…"),
+                row("Settings", a?.settings), row("State", a?.state), row("Change records", a?.logs)),
+            a?.version && a.version !== TS.PLUGIN_VERSION ? h("div", { class: "banner warn" }, h("div", { class: "txt" }, "This page and its helper are different versions. Update Network in Updates > Plugins.")) : null,
+            h("p", { class: "help" }, "Network is installed, updated and removed in ",
+                h("a", { href: "#", onclick: e => { e.preventDefault(); cockpit.jump("/cockpit-settings/plugins") } }, "Updates > Plugins"),
+                ". Removing it leaves the firewall, forwarding, proxies and Tailscale running as they are.")),
+    ];
 };
