@@ -528,7 +528,7 @@ def rollback_begin(what):
     tool(["systemctl", "stop", f"{ROLLBACK_UNIT}.timer", f"{ROLLBACK_UNIT}.service"])
     tool(["systemctl", "reset-failed", f"{ROLLBACK_UNIT}.timer", f"{ROLLBACK_UNIT}.service"])
     done = tool(["systemd-run", f"--unit={ROLLBACK_UNIT}", f"--on-active={ROLLBACK_SECONDS}s", "--timer-property=AccuracySec=1s",
-                 f"--description=Cockpit Network: undo firewall changes that weren't kept", RUNNER, "firewall-revert", "timeout"])
+                 "--description=Cockpit Network: undo firewall changes that weren't kept", RUNNER, "firewall-revert", "timeout"])
     if done.returncode:
         raise RuntimeError("Couldn't start the 60-second safety countdown, so nothing was changed: " + (done.stderr or done.stdout).strip())
     return True
