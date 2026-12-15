@@ -1105,10 +1105,11 @@ def vnstat_usage():
     def stamp(entry):
         d = entry.get("date", {})
         t = entry.get("time", {})
-        return {"year": d.get("year"), "month": d.get("month"), "day": d.get("day"), "hour": t.get("hour"),
+        return {"year": d.get("year"), "month": d.get("month"), "day": d.get("day"), "hour": t.get("hour"), "minute": t.get("minute"),
                 "rx": entry.get("rx", 0), "tx": entry.get("tx", 0)}
     data = {}
-    for mode, count, key in (("h", 24, "hour"), ("d", 31, "day"), ("m", 12, "month")):
+    # 5-minute data covers the last 6 hours (72 entries); vnStat keeps it for about two days.
+    for mode, count, key in (("f", 72, "fiveminute"), ("h", 24, "hour"), ("d", 31, "day"), ("m", 12, "month")):
         for iface in run(mode, count):
             entry = data.setdefault(iface["name"], {"name": iface["name"], "total": iface.get("traffic", {}).get("total", {})})
             entry[key] = [stamp(e) for e in iface.get("traffic", {}).get(key, [])]

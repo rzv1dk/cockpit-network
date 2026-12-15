@@ -179,6 +179,7 @@ const STATES = {
 const stateOf = () => S.status ? (STATES[S.status.state] || [S.status.state, "warn"]) : null;
 
 async function load(...what) {
+    if (S.admin !== true) return;  // nothing is read until administrative access is on
     if (!what.length) what = ["status", "prefs"];
     if (S.installed === null || what.includes("status")) S.installed = await TS.installed();
     if (!S.installed) { S.status = S.prefs = null; render(); return }
@@ -216,6 +217,22 @@ const NAV = [
 ];
 const TAILSCALE_PAGES = ["tailscale", "devices", "tailscale-settings"];
 
+/* Without administrative access Network Console shows nothing about the network: everything is dropped from memory. */
+function forgetData() {
+    clearTimeout(trafficTimer); trafficTimer = null; trafficRun++;
+    clearTimeout(pollTimer);
+    Object.assign(S, { status: null, prefs: null, installed: null, net: null, usage: null, conns: null, fwd: null, proxy: null, serve: null,
+        serveLoaded: false, checks: null, rates: {}, counters: null, fw: null });
+    S.err = {};
+}
+function lockedView() {
+    return h("div", { class: "locked" }, h("div", { class: "panel" },
+        h("div", { class: "panel-body" },
+            h("div", { class: "locked-icon" }, icon("lock")),
+            h("h1", {}, "Administrative access needed"),
+            h("p", {}, "Network Console shows and changes this server's network, firewall, forwarding, proxies and Tailscale, so it only opens with administrative access."),
+            h("p", { class: "sub" }, "Use Turn on administrative access (Limited access) in Cockpit's top bar. This page opens as soon as it's on."))));
+}
 function render() {
     const active = document.activeElement;
     const fk = active?.dataset?.fk, pos = active?.selectionStart;
@@ -231,8 +248,8 @@ function render() {
             h("span", { class: "spacer" }),
             state && TAILSCALE_PAGES.includes(S.page) ? h("span", { class: `chip state ${state[1]}` }, h("span", { class: "dot" }), `Tailscale: ${state[0]}`) : null,
             adminChip,
-            iconBtn("refresh", "Reload", () => { load(); loadPage() })),
-        h("div", { class: "main" },
+            S.admin === true ? iconBtn("refresh", "Reload", () => { load(); loadPage() }) : null),
+        S.admin !== true ? h("div", { class: "main locked-main" }, S.admin === null ? loading() : lockedView()) : h("div", { class: "main" },
             h("nav", { class: "sidebar" }, NAV.map(([sec, items]) => [
                 sec ? h("div", { class: "sec" }, sec) : null,
                 items.map(([id, label, ic]) => h("a", {
@@ -560,6 +577,7 @@ function applyTheme() {
 
 /* Each page loads its own data when opened. */
 function loadPage() {
+    if (S.admin !== true) return;
     if (!S.net) void loadNet();
     if (S.page === "status") void loadNet();
     if (!trafficTimer) void sampleTraffic();  // keeps running on every page, so the Status graph has history
@@ -581,14 +599,17 @@ function watchSuperuser() {
         const update = () => {
             const was = S.admin;
             S.admin = proxy.Current === "init" ? null : proxy.Current !== "none";
-            if (was !== S.admin) { load(); loadPage() }
+            if (was !== S.admin) {
+                if (S.admin !== true) forgetData();
+                render(); load(); loadPage();
+            }
         };
         proxy.wait(update);
         proxy.addEventListener("changed", update);
     } catch (e) {
         console.warn("superuser state unavailable", e);
         S.admin = false;
-        load();
+        render();
     }
 }
 

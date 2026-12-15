@@ -10,7 +10,7 @@ The host name, default gateway, name servers, IP forwarding and, after **Run che
 
 ### Usage
 
-**Usage history** shows data in and out per interface over the last 24 hours, by day or by month, from [vnStat](https://humdi.net/vnstat/) (offered for install from Ubuntu's packages if missing; it keeps counting across restarts). **Connections** lists the programs talking to other machines right now, with whom and on which ports.
+**Usage history** shows data received (in) and sent (out) per interface as side-by-side columns on one byte axis, for the last 6 hours (5-minute steps), 24 hours, 30 days or 12 months, from [vnStat](https://humdi.net/vnstat/) (offered for install from Ubuntu's packages if missing; it keeps counting across restarts). Above the chart: the totals in and out, the average per period and the busiest period. Hover or tab to a period for its exact figures; **Show table** lists every value. The period still being counted is drawn lighter. **Connections** lists the programs talking to other machines right now, with whom and on which ports.
 
 ### Firewall
 
@@ -59,7 +59,7 @@ Reading status needs no administrative access; connecting, logging in or out and
 
 ## How it works
 
-Reading the network status and usage needs no administrative access. Everything else runs a small root helper, `/usr/local/sbin/cockpit-network-runner`, through Cockpit's administrative access: it takes requests as JSON, checks every value (names, ports, addresses, paths) before using it, never runs a shell, and records each change in `/var/log/cockpit-network`, which Settings shows in its **Logs**. Tailscale is driven with the `tailscale` command directly (`status --json`, `debug prefs`, `up`, `down`, `login`, `logout`, `set`, `serve` and `funnel`). Tailscale itself isn't installed or updated here: install it with [Tailscale's instructions for Linux](https://tailscale.com/download/linux).
+Network Console opens only with Cockpit's administrative access: in limited access it shows a lock screen and reads nothing. It is installed into your own account, so other accounts don't see it. Changes run a small root helper, `/usr/local/sbin/cockpit-network-runner`, through Cockpit's administrative access: it takes requests as JSON, checks every value (names, ports, addresses, paths) before using it, never runs a shell, and records each change in `/var/log/cockpit-network`, which Settings shows in its **Logs**. Tailscale is driven with the `tailscale` command directly (`status --json`, `debug prefs`, `up`, `down`, `login`, `logout`, `set`, `serve` and `funnel`). Tailscale itself isn't installed or updated here: install it with [Tailscale's instructions for Linux](https://tailscale.com/download/linux).
 
 ## Install
 

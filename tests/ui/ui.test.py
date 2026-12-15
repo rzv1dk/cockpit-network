@@ -53,7 +53,8 @@ const NETSTATUS = {hostname: "homeserver", fqdn: "homeserver.lan", forwarding: f
 const day = (d, rx, tx) => ({year: 2026, month: 12, day: d, hour: null, rx, tx});
 const USAGE = {installed: true, active: true, interfaces: [{name: "eth0", total: {rx: 900e9, tx: 120e9},
   hour: Array.from({length: 24}, (_, i) => ({year: 2026, month: 12, day: 15, hour: i, rx: 1e8 * (i % 5 + 1), tx: 2e7 * (i % 3 + 1)})),
-  day: Array.from({length: 15}, (_, i) => day(i + 1, 3e9 + i * 4e8, 4e8 + i * 3e7)), month: [{year: 2026, month: 11, rx: 400e9, tx: 50e9}, {year: 2026, month: 12, rx: 500e9, tx: 70e9}]}]};
+  fiveminute: Array.from({length: 72}, (_, i) => ({year: 2026, month: 12, day: 15, hour: 8 + Math.floor(i / 12), minute: (i % 12) * 5, rx: 2e7 + 1.5e7 * Math.sin(i / 5) ** 2, tx: 3e6 + 2e6 * (i % 4)})),
+  day: Array.from({length: 15}, (_, i) => day(i + 1, [3.1, 4.8, 2.2, 6.9, 5.4, 3.3, 2.8, 7.6, 4.1, 3.9, 5.2, 8.4, 2.6, 4.4, 1.7][i] * 1e9, [0.4, 0.6, 0.3, 1.1, 0.7, 0.5, 0.4, 0.9, 0.6, 0.5, 0.8, 1.3, 0.3, 0.6, 0.2][i] * 1e9)), month: [{year: 2026, month: 11, rx: 400e9, tx: 50e9}, {year: 2026, month: 12, rx: 500e9, tx: 70e9}]}]};
 const CONNS = {connections: [{process: "EmbyServer", count: 3, remotes: [["203.0.113.9", 2], ["198.51.100.4", 1]], ports: ["8096/tcp"]},
   {process: "tailscaled", count: 2, remotes: [["192.0.2.50", 2]], ports: ["41641/udp"]}], listening: [{port: 22}, {port: 8096}]};
 const FWD = {loaded: true, nft: true, ufw: true, forwarding: true, cockpitPort: 9090, interfaces: ["lo", "eth0", "tailscale0"], rules: [
@@ -171,10 +172,30 @@ with tempfile.TemporaryDirectory() as folder:
         assert page.locator("table.grid >> text=Failed").count() == 0
         # Usage: bars per day, switching to hours; connections by program; installing vnStat when missing.
         page.goto(f"{base}?n=21#/usage")
-        page.wait_for_selector(".bars .bar", timeout=10000)
-        assert page.locator(".bars .bar").count() == 15
-        page.click(".seg button:text-is('Last 24 hours')")
-        assert page.locator(".bars .bar").count() == 24
+        page.wait_for_selector(".uchart .uslot", timeout=10000)
+        assert page.locator(".uchart .uslot").count() == 15 and page.locator(".uslot.current").count() == 1
+        assert page.locator(".ustat:has-text('Received (in)') >> text=66.4 GB").count() == 1, page.locator(".ustats").inner_text()
+        assert page.locator(".ustat:has-text('Busiest day') >> text=9.7 GB").count() == 1
+        ticks = page.locator(".uaxis span").all_inner_texts()
+        assert ticks[0] == "0" and ticks[-1] == "10 GB", ticks  # round steps, the top at or above the largest bar
+        page.hover(".uslot:nth-child(17)")  # the 12th day (the grid lines come first)
+        page.wait_for_selector(".utip:not([hidden]) >> text=8.4 GB", timeout=5000)
+        assert page.locator(".utip >> text=9.7 GB").count() == 1, "the tooltip shows in, out and the total"
+        if os.environ.get("UI_SHOTS"):
+            page.screenshot(path=os.path.join(os.environ["UI_SHOTS"], "network-usage-hover.png"))
+        page.click("button:text-is('Show table')")
+        assert page.locator(".utable tbody tr").count() == 15 and page.locator(".utable tbody tr").first.inner_text().find("so far") > 0
+        page.click("button:text-is('Show chart')")
+        page.click(".seg button:text-is('24 hours')")
+        assert page.locator(".uchart .uslot").count() == 24
+        page.click(".seg button:text-is('6 hours')")
+        assert page.locator(".uchart .uslot").count() == 72
+        labels = [t for t in page.locator(".uchart .ux").all_inner_texts() if t]
+        assert 6 <= len(labels) <= 13 and labels[-1] == "13:55", labels
+        overlap = page.evaluate("""(() => { const r = [...document.querySelectorAll('.uchart .ux')].filter(e => e.textContent).map(e => e.getBoundingClientRect());
+            return r.some((b, i) => i && b.left < r[i - 1].right + 4) })()""")
+        assert not overlap, "the time labels don't overlap"
+        page.click(".seg button:text-is('30 days')")
         assert page.locator("td.name:text-is('EmbyServer')").count() == 1
         # Port forwarding: list, conflict, add a forward, toggle.
         page.goto(f"{base}?n=22#/forwarding")
@@ -255,6 +276,19 @@ with tempfile.TemporaryDirectory() as folder:
         page.wait_for_function("(window.changes || []).some(c => c.req.op === 'edit-other')", timeout=10000)
         edit = [c for c in changes(page) if c["req"].get("op") == "edit-other"][0]["req"]
         assert edit == {"op": "edit-other", "spec": "route allow in on wg0 out on eth0", "newSpec": "route deny in on wg0 out on eth0"}, edit
+        page.close()
+
+        # Limited access: only the lock screen; nothing about the network is read or shown.
+        page = open_page("window.limitedAccess = true;")
+        for route in ("status", "firewall", "tailscale-settings"):
+            page.goto(f"{base}?n=lim-{route}#/{route}")
+            page.wait_for_selector("h1:text-is('Administrative access needed')", timeout=10000)
+            assert page.locator(".sidebar").count() == 0 and page.locator(".topbar >> text=Limited access").count() == 1
+            page.wait_for_timeout(2500)  # past the first traffic sample and status poll
+            ran = page.evaluate("window.ranCommands || []")
+            assert ran == [], f"nothing runs without administrative access: {ran}"
+            assert page.locator("text=192.0.2.10").count() == 0
+        shots(page, "locked")
         page.close()
 
         # vnStat missing: Install button.

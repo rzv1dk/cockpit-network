@@ -38,7 +38,7 @@ let trafficTimer = null, trafficRun = 0;
 async function sampleTraffic() {
     clearTimeout(trafficTimer);
     const run = ++trafficRun;  // only the newest loop keeps going
-    if (document.hidden) return;  // restarted when the page is shown again
+    if (document.hidden || S.admin !== true) return;  // restarted when the page is shown again, or access is turned on
     try {
         const now = await NET.counters();
         if (run !== trafficRun) return;
@@ -56,7 +56,7 @@ async function sampleTraffic() {
     } catch (_) { /* counters unavailable: the table still shows totals */ }
     if (run === trafficRun) trafficTimer = setTimeout(sampleTraffic, 2000);
 }
-document.addEventListener("visibilitychange", () => { if (!document.hidden) void sampleTraffic() });
+document.addEventListener("visibilitychange", () => { if (!document.hidden && S.admin === true) void sampleTraffic() });
 function trafficMinutes() {
     if (!S.trafficRange) {
         let saved = 2;
@@ -164,6 +164,84 @@ PAGES.status = () => {
 };
 
 /* ---------- Usage ---------- */
+/* ---------- Usage history chart: In and Out side by side per period, on one byte axis ---------- */
+const USAGE_PERIODS = [["fiveminute", "6 hours"], ["hour", "24 hours"], ["day", "30 days"], ["month", "12 months"]];
+const USAGE_UNIT = { fiveminute: "5 minutes", hour: "hour", day: "day", month: "month" };
+function usageWhen(r, period, long) {
+    const two = n => String(n ?? 0).padStart(2, "0");
+    if (period === "fiveminute") {
+        const end = new Date(r.year, r.month - 1, r.day, r.hour, (r.minute ?? 0) + 5);
+        return long ? `${new Date(r.year, r.month - 1, r.day).toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" })}, ${two(r.hour)}:${two(r.minute)}–${two(end.getHours())}:${two(end.getMinutes())}`
+            : `${two(r.hour)}:${two(r.minute)}`;
+    }
+    if (period === "hour") return long ? `${new Date(r.year, r.month - 1, r.day).toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" })}, ${two(r.hour)}:00–${two((r.hour + 1) % 24)}:00`
+        : `${two(r.hour)}:00`;
+    if (period === "day") return new Date(r.year, r.month - 1, r.day).toLocaleDateString([], long ? { weekday: "short", day: "numeric", month: "short", year: "numeric" } : { day: "numeric", month: "short" });
+    return new Date(r.year, r.month - 1, 1).toLocaleDateString([], long ? { month: "long", year: "numeric" } : { month: "short" });
+}
+/* Round axis steps (1, 2, 2.5 or 5 × a power of 10 bytes) giving 3 to 5 gridlines. */
+function usageTicks(max) {
+    if (max <= 0) return [0, 1];
+    const raw = max / 4, power = 10 ** Math.floor(Math.log10(raw));
+    const step = [1, 2, 2.5, 5, 10].map(m => m * power).find(s => s >= raw);
+    const ticks = [];
+    for (let v = 0; v < max + step * 0.999; v += step) ticks.push(v);
+    return ticks;
+}
+function usageChart(iface, period) {
+    const rows = (iface[period] || []).slice(period === "fiveminute" ? -72 : period === "hour" ? -24 : period === "day" ? -30 : -12);
+    if (!rows.length) return h("p", { class: "empty" }, period === "fiveminute"
+        ? "No 5-minute data yet. vnStat records it every 5 minutes (vnStat 2.x keeps about two days of it)." : "No data for this period yet.");
+    const unit = USAGE_UNIT[period];
+    const total = rows.reduce((a, r) => ({ rx: a.rx + r.rx, tx: a.tx + r.tx }), { rx: 0, tx: 0 });
+    const complete = rows.length > 1 ? rows.slice(0, -1) : rows;  // the last period is still being counted
+    const avg = complete.reduce((a, r) => a + r.rx + r.tx, 0) / complete.length;
+    const busiest = rows.reduce((b, r) => (r.rx + r.tx > b.rx + b.tx ? r : b), rows[0]);
+    const stat = (label, value, sub) => h("div", { class: "ustat" }, h("div", { class: "sub" }, label), h("div", { class: "ustat-v" }, value), sub ? h("div", { class: "sub" }, sub) : null);
+    const stats = h("div", { class: "ustats" },
+        stat("Received (in)", fmtBytes(total.rx), `over the last ${period === "fiveminute" ? `${Math.round(rows.length / 12 * 10) / 10} hours` : `${rows.length} ${unit}${rows.length === 1 ? "" : "s"}`}`),
+        stat("Sent (out)", fmtBytes(total.tx), `${total.rx + total.tx ? Math.round(total.tx / (total.rx + total.tx) * 100) : 0}% of all traffic`),
+        stat(`Average per ${unit}`, fmtBytes(avg), "in and out, complete periods"),
+        stat(`Busiest ${unit}`, fmtBytes(busiest.rx + busiest.tx), usageWhen(busiest, period, true)));
+    if (S.usageTable) return [stats, h("table", { class: "grid utable" },
+        h("thead", {}, h("tr", {}, ["When", "In", "Out", "Total"].map(t => h("th", {}, t)))),
+        h("tbody", {}, [...rows].reverse().map((r, i) => h("tr", {}, h("td", {}, usageWhen(r, period, true), i === 0 ? h("span", { class: "sub" }, " (so far)") : ""),
+            h("td", { class: "mono" }, fmtBytes(r.rx)), h("td", { class: "mono" }, fmtBytes(r.tx)), h("td", { class: "mono" }, fmtBytes(r.rx + r.tx))))))];
+    const max = Math.max(...rows.map(r => Math.max(r.rx, r.tx)), 1);
+    const ticks = usageTicks(max), top = ticks[ticks.length - 1];
+    const pct = v => `${(v / top * 100).toFixed(2)}%`;
+    const every = Math.ceil(rows.length / (period === "fiveminute" ? 12 : 10));
+    const tip = h("div", { class: "utip", role: "status", hidden: "" });
+    const show = (slot, r, last) => {
+        tip.replaceChildren(
+            h("div", { class: "utip-when" }, usageWhen(r, period, true), last ? h("span", { class: "sub" }, " · so far") : ""),
+            ...[["In", r.rx, "rx"], ["Out", r.tx, "tx"]].map(([label, v, cls]) => h("div", { class: "utip-row" }, h("span", { class: `ukey line ${cls}` }), h("b", {}, fmtBytes(v)), h("span", { class: "sub" }, label))),
+            h("div", { class: "utip-row total" }, h("b", {}, fmtBytes(r.rx + r.tx)), h("span", { class: "sub" }, "Total")));
+        tip.hidden = false;
+        const plot = slot.parentElement, box = slot.getBoundingClientRect(), outer = plot.getBoundingClientRect();
+        // Beside the hovered period, never over it: to its right, or to its left near the right edge.
+        const w = tip.offsetWidth, right = box.right - outer.left + 8, left = box.left - outer.left - w - 8;
+        tip.style.left = `${right + w <= outer.width ? right : Math.max(0, left)}px`;
+        plot.querySelectorAll(".uslot.on").forEach(s => s.classList.remove("on")); slot.classList.add("on");
+    };
+    const hide = () => { tip.hidden = true; tip.parentElement?.querySelectorAll(".uslot.on").forEach(s => s.classList.remove("on")) };
+    return [stats,
+        h("div", { class: "ulegend" }, h("span", { class: "ukey rx" }), "In (received)", h("span", { class: "ukey tx" }), "Out (sent)"),
+        h("div", { class: "uchart", role: "img", "aria-label": `Data in and out per ${unit} on ${iface.name}. Show table lists every value.` },
+            h("div", { class: "uaxis" }, ticks.map(t => h("span", { style: `bottom:${pct(t)}` }, t ? fmtBytes(t).replace(".0 ", " ") : "0"))),
+            h("div", { class: "uplot", onpointerleave: hide },
+                ticks.map(t => h("div", { class: `ugrid${t ? "" : " base"}`, style: `bottom:${pct(t)}` })),
+                rows.map((r, i) => {
+                    const last = i === rows.length - 1;
+                    return h("div", { class: `uslot${last ? " current" : ""}`, tabindex: "0",
+                        "aria-label": `${usageWhen(r, period, true)}${last ? " (so far)" : ""}: in ${fmtBytes(r.rx)}, out ${fmtBytes(r.tx)}`,
+                        onpointerenter: e => show(e.currentTarget, r, last), onfocus: e => show(e.currentTarget, r, last), onblur: hide },
+                        h("div", { class: "upair" }, h("span", { class: "ubar rx", style: `height:${pct(r.rx)}` }), h("span", { class: "ubar tx", style: `height:${pct(r.tx)}` })),
+                        h("div", { class: "ux" }, (rows.length - 1 - i) % every === 0 ? usageWhen(r, period, false) : ""));
+                }),
+                tip))];
+}
+
 PAGES.usage = () => {
     const u = S.usage;
     const head = title("Usage", "How much data each interface has used, and which programs are talking to other machines right now.",
@@ -181,25 +259,17 @@ PAGES.usage = () => {
         else {
             const name = ifaces.some(i => i.name === S.usageIface) ? S.usageIface : ifaces[0].name;
             const iface = ifaces.find(i => i.name === name);
-            const period = S.usagePeriod || "day";
-            const rows = (iface[period] || []).slice(period === "hour" ? -24 : period === "day" ? -31 : -12);
-            const label = r => period === "hour" ? `${String(r.hour).padStart(2, "0")}:00` : period === "day"
-                ? new Date(r.year, r.month - 1, r.day).toLocaleDateString([], { day: "numeric", month: "short" })
-                : new Date(r.year, r.month - 1, 1).toLocaleDateString([], { month: "short", year: "numeric" });
-            const max = Math.max(1, ...rows.map(r => r.rx + r.tx));
-            const total = rows.reduce((a, r) => ({ rx: a.rx + r.rx, tx: a.tx + r.tx }), { rx: 0, tx: 0 });
+            const period = USAGE_PERIODS.some(p => p[0] === S.usagePeriod) ? S.usagePeriod : "day";
             parts.push(panel("Usage history",
                 h("div", { class: "toolbar fw-toolbar" },
-                    h("div", { class: "seg" }, ifaces.map(i => button(i.name, () => { S.usageIface = i.name; render() }, { kind: i.name === name ? "on" : "" }))),
-                    h("div", { class: "seg" }, [["hour", "Last 24 hours"], ["day", "Days"], ["month", "Months"]].map(([k, l]) =>
+                    ifaces.length > 1 ? h("div", { class: "seg", role: "group", "aria-label": "Interface" },
+                        ifaces.map(i => button(i.name, () => { S.usageIface = i.name; render() }, { kind: i.name === name ? "on" : "" }))) : h("span", { class: "name" }, name),
+                    h("div", { class: "seg", role: "group", "aria-label": "Period" }, USAGE_PERIODS.map(([k, l]) =>
                         button(l, () => { S.usagePeriod = k; render() }, { kind: k === period ? "on" : "" }))),
                     h("span", { class: "spacer" }),
-                    h("span", { class: "legend" }, h("span", { class: "key rx" }), "In ", h("span", { class: "key tx" }), "Out")),
-                rows.length ? h("div", { class: "bars", role: "img", "aria-label": `Data used per ${period} on ${name}` }, rows.map(r =>
-                    h("div", { class: "bar", title: `${label(r)}: in ${fmtBytes(r.rx)}, out ${fmtBytes(r.tx)}` },
-                        h("div", { class: "stack" }, h("span", { class: "tx", style: `height:${(r.tx / max * 100).toFixed(1)}%` }), h("span", { class: "rx", style: `height:${(r.rx / max * 100).toFixed(1)}%` })),
-                        h("div", { class: "lbl" }, label(r))))) : h("p", { class: "empty" }, "No data for this period yet."),
-                h("p", { class: "help" }, `Shown: in ${fmtBytes(total.rx)}, out ${fmtBytes(total.tx)}. Since vnStat started on ${name}: in ${fmtBytes(iface.total?.rx)}, out ${fmtBytes(iface.total?.tx)}.`),
+                    button(S.usageTable ? "Show chart" : "Show table", () => { S.usageTable = !S.usageTable; render() })),
+                usageChart(iface, period),
+                h("p", { class: "help" }, `Since vnStat started counting on ${name}: in ${fmtBytes(iface.total?.rx)}, out ${fmtBytes(iface.total?.tx)}. In is data this server received; out is data it sent.`),
                 u.active ? null : note("warn", "vnStat isn't running, so new traffic isn't being counted. Start vnstat.service in Cockpit's Services page.")));
         }
     }
