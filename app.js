@@ -210,7 +210,7 @@ const NAV = [
     ["", [["status", "Overview", "pulse"], ["usage", "Usage", "chart"]]],
     ["Protect", [["firewall", "Firewall", "shield"]]],
     ["Publish", [["forwarding", "Port forwarding", "forward"], ["proxy", "Proxy", "proxy"]]],
-    ["Tailscale", [["tailscale", "Overview", "tailscale"], ["devices", "Devices", "devices"], ["tailscale-settings", "Settings", "gear"]]],
+    ["Tailscale", [["tailscale", "Connection", "tailscale"], ["devices", "Devices", "devices"], ["tailscale-settings", "Options", "gear"]]],
     ["System", [["logs", "Logs", "logs"], ["settings", "Settings", "gear"]]],
 ];
 const TAILSCALE_PAGES = ["tailscale", "devices", "tailscale-settings"];
@@ -344,7 +344,7 @@ const PAGES = {};
 
 PAGES.tailscale = () => {
     const [banners, ready] = gate();
-    const head = pageHead("Overview", "This server's Tailscale connection and the devices on your tailnet.");
+    const head = pageHead("Connection", "This server's Tailscale connection and the devices on your tailnet.");
     if (!ready) return [head, banners];
     const st = S.status, me = st.self || {};
     const [label, kind] = stateOf();
@@ -413,7 +413,7 @@ function useExitNode(peer) {
 
 PAGES["tailscale-settings"] = () => {
     const [banners, ready] = gate();
-    const head = pageHead("Settings", "Connect this server to Tailscale and choose how it uses your tailnet.");
+    const head = pageHead("Options", "Connect this server to Tailscale and choose how it uses your tailnet.");
     if (!ready) return [head, banners, aboutPanel()];
     const st = S.status;
     const [label, kind] = stateOf();
@@ -570,7 +570,7 @@ function applyTheme() {
 function loadPage() {
     if (S.admin !== true) return;
     if (!S.net) void loadNet();
-    if (S.page === "status") void loadNet();
+    if (S.page === "status") { void loadNet(); if (!S.fw) void loadFirewall(); if (!S.fwd) void loadForwarding(); if (!S.proxy) void loadProxy() }
     if (!trafficTimer) void sampleTraffic();  // keeps running on every page, so the Overview graph has history
     if (S.page === "usage") void loadUsage();
     if (S.page === "firewall" && S.admin === true) void loadFirewall();

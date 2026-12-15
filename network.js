@@ -121,8 +121,23 @@ PAGES.status = () => {
     const list = n.interfaces.filter(i => showLo || i.kind !== "Loopback");
     const checks = S.checks;
     const minutes = trafficMinutes();
+    const go = page => cockpit.location.go([page]);
+    const fw = S.fw, fwd = S.fwd, px = S.proxy, ts = S.status;
+    const up = n.interfaces.filter(i => i.state === "up" && i.kind !== "Loopback").length;
+    const fwdOn = fwd ? (fwd.rules || []).filter(r => r.enabled !== false).length : null;
+    const proxies = px ? [...(px.web || []), ...(px.tcp || [])] : null;
+    const tsState = S.installed === false ? "Not installed" : !ts ? "…" : ts.state === "Running" ? "Connected" : ts.state === "NeedsLogin" ? "Needs login" : ts.state || "Off";
     return [head,
-        panel("Overview", h("div", { class: "fw-overview net-facts" },
+        Kit.tiles([
+            { icon: icon("pulse"), color: up ? "blue" : "amber", label: "Interfaces up", value: String(up), sub: n.forwarding ? "IP forwarding on" : "IP forwarding off", onclick: null },
+            { icon: icon("shield"), color: !fw ? "slate" : !fw.installed ? "amber" : fw.active ? "green" : "red", label: "Firewall",
+              value: !fw ? "…" : !fw.installed ? "Not installed" : fw.active ? "On" : "Off", sub: fw?.rules ? `${fw.rules.length} security rule${fw.rules.length === 1 ? "" : "s"}` : "", onclick: () => go("firewall") },
+            { icon: icon("forward"), color: "teal", label: "Port forwarding", value: fwdOn === null ? "…" : String(fwdOn), sub: fwdOn === null ? "" : `rule${fwdOn === 1 ? "" : "s"} on`, onclick: () => go("forwarding") },
+            { icon: icon("proxy"), color: "violet", label: "Proxies", value: proxies === null ? "…" : String(proxies.filter(p => p.enabled !== false).length),
+              sub: proxies === null ? "" : `${(px.web || []).length} web · ${(px.tcp || []).length} TCP/UDP`, onclick: () => go("proxy") },
+            { icon: icon("tailscale"), color: tsState === "Connected" ? "green" : tsState === "Not installed" ? "slate" : "amber", label: "Tailscale", value: tsState,
+              sub: ts?.self?.ipv4 || "", onclick: () => go("tailscale") }], "Status"),
+        panel("This server", h("div", { class: "fw-overview net-facts" },
             fact("Host name", n.fqdn ? h("span", {}, n.hostname, h("div", { class: "sub" }, n.fqdn)) : n.hostname),
             fact("Default gateway", gw ? h("span", { class: "mono" }, gw.gateway, h("span", { class: "sub" }, ` via ${gw.dev}`)) : badge("None", "warn")),
             fact("Name servers", n.dns.length ? h("span", { class: "mono", title: n.dns.map(d => `${d.server} (${d.scope})`).join("\n") },
@@ -470,7 +485,7 @@ PAGES.proxy = () => {
                         h("td", {}, s.enabled === false ? badge("Disabled") : TLS_LABEL[s.tls]),
                         h("td", { class: "act" }, actions("web", s, () => webEditor(p, s))))))) : h("p", { class: "empty" }, "No web proxies yet.")]),
         panel("Tailscale Serve and Funnel",
-            !S.installed ? h("p", {}, "Tailscale isn't installed. See the Tailscale pages.") : !ts ? h("p", {}, "Connect Tailscale first (Tailscale → Overview).") : [
+            !S.installed ? h("p", {}, "Tailscale isn't installed. See the Tailscale pages.") : !ts ? h("p", {}, "Connect Tailscale first (Tailscale → Connection).") : [
                 h("div", { class: "toolbar" }, h("span", { class: "sub" }, S.status.self?.dnsName ? `This server on your tailnet: ${S.status.self.dnsName}` : ""),
                     h("span", { class: "spacer" }), button("Share", () => serveEditor(), { kind: "primary", disabled: busy })),
                 S.err.serve ? note("warn", S.err.serve) : null,
@@ -553,7 +568,7 @@ PAGES.settings = () => {
     const a = S.about;
     const row = (label, value) => h("div", { class: "about-row" }, h("div", { class: "sub" }, label), h("div", { class: "mono" }, value || "—"));
     return [
-        pageHead("Settings", "Alerts, and where Network keeps its settings and records. Tailscale's own options are under Tailscale > Settings."),
+        pageHead("Settings", "Alerts, and where Network keeps its settings and records. Tailscale's own options are under Tailscale > Options."),
         panel("Alerts", h("p", {}, "Updates' notifications can tell you when the firewall is turned off, with the other plugins' alerts (Updates > Settings > Notifications)."),
             a && a.notify === false ? h("p", { class: "help" }, "Updates' notification helper isn't installed; update Updates to add it.") : null,
             h("div", { class: "toolbar" }, button("Open Notifications", () => cockpit.jump("/cockpit-settings/settings")))),

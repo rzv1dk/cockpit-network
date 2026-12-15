@@ -49,19 +49,19 @@ Each rule has TCP, UDP or both, an optional interface, and optional allowed sour
 
 ### Tailscale
 
-- **Tailscale → Overview** shows the connection (Connected, Disconnected, Needs login or Waiting for approval), this server's name, Tailscale addresses and MagicDNS name, how many devices are online, the exit node in use, and Tailscale's own health warnings. When the server is disconnected or not logged in, it offers **Connect** or **Log in**.
+- **Tailscale → Connection** shows the connection (Connected, Disconnected, Needs login or Waiting for approval), this server's name, Tailscale addresses and MagicDNS name, how many devices are online, the exit node in use, and Tailscale's own health warnings. When the server is disconnected or not logged in, it offers **Connect** or **Log in**.
 - **Tailscale → Devices** lists every device this server can see on your tailnet: addresses (with copy buttons), operating system, online or last seen, whether the connection is direct or relayed and how much data has passed. A device that offers itself as an exit node can be chosen with **Use as exit node**.
-- **Tailscale → Settings**:
+- **Tailscale → Options**:
   - **Connection**: Connect, Disconnect, Log in (opens Tailscale's login page in a new tab and updates when you've approved the server) and Log out.
   - **Options**: use routes from other devices, use Tailscale DNS, Tailscale SSH, offer this server as an exit node, and block incoming connections (shields up).
   - **Exit node**: choose a device to send this server's internet traffic through, and whether to keep reaching the local network meanwhile.
   - **Name and shared networks**: the name other devices see, and the local networks (subnet routes) to share. Your tailnet's admin console may need to approve exit nodes and routes.
 
-- **Auth key** (on Tailscale → Settings): log in, or log in again before the login expires or to move to another tailnet, with an auth key from the admin console (Settings → Keys), optionally with a device name. It shows when this server's login expires and warns two weeks before. The key is passed to `tailscale login` through a root-only temporary file that is deleted straight away; it never appears on a command line, in a log or in the change record. **About** shows the versions, this device, the tailnet and the login expiry.
+- **Auth key** (on Tailscale → Options): log in, or log in again before the login expires or to move to another tailnet, with an auth key from the admin console (Settings → Keys), optionally with a device name. It shows when this server's login expires and warns two weeks before. The key is passed to `tailscale login` through a root-only temporary file that is deleted straight away; it never appears on a command line, in a log or in the change record. **About** shows the versions, this device, the tailnet and the login expiry.
 
 Reading status needs no administrative access; connecting, logging in or out and changing options do. If you reach Cockpit over a Tailscale address, disconnecting or logging out ends that session.
 
-- **Auth key** (on Tailscale → Settings): log in, or log in again before the login expires or to move to another tailnet, with an auth key from the admin console (Settings → Keys), optionally with a device name. It shows when this server's login expires and warns two weeks before. The key is passed to `tailscale login` through a root-only temporary file that is deleted straight away; it never appears on a command line, in a log or in the change record. **About** shows the versions, this device, the tailnet and the login expiry.
+- **Auth key** (on Tailscale → Options): log in, or log in again before the login expires or to move to another tailnet, with an auth key from the admin console (Settings → Keys), optionally with a device name. It shows when this server's login expires and warns two weeks before. The key is passed to `tailscale login` through a root-only temporary file that is deleted straight away; it never appears on a command line, in a log or in the change record. **About** shows the versions, this device, the tailnet and the login expiry.
 
 Reading status needs no administrative access; connecting, logging in or out and changing options do. If you reach Cockpit over a Tailscale address, disconnecting or logging out ends that session.
 
