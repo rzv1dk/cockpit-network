@@ -1,4 +1,4 @@
-/* Network – the Status, Usage, Port forwarding and Proxy pages. */
+/* Network – the Overview (status), Usage, Port forwarding and Proxy pages. */
 "use strict";
 
 /* ---------- loading ---------- */
@@ -31,7 +31,7 @@ async function loadServe() {
 }
 
 /* Live traffic: counters every 2 seconds while Network is open (on any of its pages, so the history builds up),
-   kept for 30 minutes per interface. The Status page graphs the range chosen in its dropdown. */
+   kept for 30 minutes per interface. The Overview page graphs the range chosen in its dropdown. */
 const TRAFFIC_KEEP = 30 * 60 * 1000;
 const TRAFFIC_RANGES = [[1, "1 minute"], [2, "2 minutes"], [5, "5 minutes"], [10, "10 minutes"], [30, "30 minutes"]];
 let trafficTimer = null, trafficRun = 0;
@@ -112,7 +112,7 @@ function sparkline(series, minutes) {
 const KIND_BADGE = { Ethernet: "", "Wi-Fi": "", Tailscale: "info", VPN: "info", Containers: "", Bridge: "", Loopback: "" };
 PAGES.status = () => {
     const n = S.net;
-    const head = title("Status", "This server's network: interfaces and their addresses, live traffic, the way out to the internet, and name servers.",
+    const head = title("Overview", "This server's network: interfaces and their addresses, live traffic, the way out to the internet, and name servers.",
         iconBtn("refresh", "Reload", () => loadNet()));
     if (!n) return [head, S.err.net ? note("bad", S.err.net) : loading()];
     const gw = n.routes.find(r => r.family === "IPv4");

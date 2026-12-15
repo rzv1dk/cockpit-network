@@ -13,7 +13,7 @@ const NET = (() => {
             }, e => {
                 const message = ((e && (e.message || e.problem)) || String(e)).trim();
                 const error = new Error(e?.problem === "not-found" || e?.exit_status === 127
-                    ? "The Network helper isn't installed. Reinstall Network from Settings > Plugins." : message);
+                    ? "The Network helper isn't installed. Reinstall Network from Updates > Plugins." : message);
                 error.missing = e?.problem === "not-found" || e?.exit_status === 127;
                 reject(error);
             });

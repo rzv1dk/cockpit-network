@@ -210,7 +210,7 @@ function schedulePoll() {
 }
 
 const NAV = [
-    ["", [["status", "Status", "pulse"], ["usage", "Usage", "chart"]]],
+    ["", [["status", "Overview", "pulse"], ["usage", "Usage", "chart"]]],
     ["Protect", [["firewall", "Firewall", "shield"]]],
     ["Publish", [["forwarding", "Port forwarding", "forward"], ["proxy", "Proxy", "proxy"]]],
     ["Tailscale", [["tailscale", "Overview", "tailscale"], ["devices", "Devices", "devices"], ["tailscale-settings", "Settings", "gear"]]],
@@ -560,9 +560,9 @@ function aboutPanel() {
             fact("Tailnet", S.status?.tailnet || ""),
             fact("Login expires", keyExpiryText(S.status) || "")),
             h("p", { class: "help" }, "Network is installed, updated and removed in ",
-                h("a", { href: "#", onclick: e => { e.preventDefault(); cockpit.jump("/cockpit-settings/plugins") } }, "Settings → Plugins"),
+                h("a", { href: "#", onclick: e => { e.preventDefault(); cockpit.jump("/cockpit-settings/plugins") } }, "Updates → Plugins"),
                 ". Tailscale itself comes from Tailscale's package repository and is updated with the server's packages (",
-                h("a", { href: "#", onclick: e => { e.preventDefault(); cockpit.jump("/cockpit-settings/updates") } }, "Settings → Package Updates"),
+                h("a", { href: "#", onclick: e => { e.preventDefault(); cockpit.jump("/cockpit-settings/updates") } }, "Updates → Package Updates"),
                 ").")));
 }
 
@@ -580,7 +580,7 @@ function loadPage() {
     if (S.admin !== true) return;
     if (!S.net) void loadNet();
     if (S.page === "status") void loadNet();
-    if (!trafficTimer) void sampleTraffic();  // keeps running on every page, so the Status graph has history
+    if (!trafficTimer) void sampleTraffic();  // keeps running on every page, so the Overview graph has history
     if (S.page === "usage") void loadUsage();
     if (S.page === "firewall" && S.admin === true) void loadFirewall();
     if (S.page === "forwarding") void loadForwarding();
