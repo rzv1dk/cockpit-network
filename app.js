@@ -423,9 +423,9 @@ PAGES["tailscale-settings"] = () => {
                     "Log this server out of your tailnet? It disconnects now, and you need to log in again, and possibly approve it again, to reconnect.",
                     "Log out", () => act("logout", TS.logout, "Logged out of Tailscale")), { kind: "danger", ic: "key", disabled: S.busy.logout }) : null),
             h("p", { class: "help" }, "If you reach Cockpit through a Tailscale address, disconnecting or logging out ends this session.")));
-    if (!admin) return [head, banners, connection, h("div", { class: "panel" }, h("div", { class: "panel-title" }, icon("gear"), "Options"),
+    if (!admin) return [head, banners, connection, authKeyPanel(), h("div", { class: "panel" }, h("div", { class: "panel-title" }, icon("gear"), "Options"),
         h("div", { class: "panel-body" }, needAdmin("Reading and changing Tailscale's options"))), aboutPanel()];
-    if (!S.prefs) return [head, banners, connection, errBanner("prefs") || loading(), aboutPanel()];
+    if (!S.prefs) return [head, banners, connection, authKeyPanel(), errBanner("prefs") || loading(), aboutPanel()];
     const p = S.prefs;
     const toggle = (key, title, help) => h("div", { class: "opt" },
         h("div", {}, h("div", { class: "name" }, title), h("div", { class: "sub" }, help)),
@@ -433,7 +433,7 @@ PAGES["tailscale-settings"] = () => {
     const exits = st.peers.filter(peer => peer.exitNodeOption && peer.ipv4);
     const current = st.peers.find(peer => peer.exitNode);
     const form = S.form || (S.form = { hostname: p.hostname, routes: p.advertiseRoutes.join(", ") });
-    return [head, banners, connection,
+    return [head, banners, connection, authKeyPanel(),
         h("div", { class: "panel" },
             h("div", { class: "panel-title" }, icon("gear"), "Options"),
             h("div", { class: "panel-body opts" },
@@ -462,7 +462,7 @@ PAGES["tailscale-settings"] = () => {
             h("div", { class: "panel-body form" },
                 ...field("Device name", textIn(form, "hostname", { placeholder: st.self?.name || "", "data-fk": "hostname" }),
                     helpText("The name other devices see. Leave it empty to use this server's host name.")),
-                ...field("Share these networks", areaIn(form, "routes", { rows: 2, placeholder: "192.168.1.0/24", "data-fk": "routes" }),
+                ...field("Share these networks", areaIn(form, "routes", { rows: 2, placeholder: "192.0.2.0/24", "data-fk": "routes" }),
                     helpText("Subnet routes: local networks that devices on your tailnet may reach through this server, separated by commas. Your tailnet must approve them.")),
                 ...field("", h("div", { class: "row" },
                     btn(S.busy.names ? "Saving…" : "Save", saveNames, { kind: "primary", disabled: S.busy.names }),
@@ -483,15 +483,70 @@ async function saveNames() {
     render();
 }
 
+/* When this server's Tailscale login ends: a date, "never" (key expiry turned off), or nothing before login. */
+function keyExpiryText(st) {
+    if (!st?.self || ["NeedsLogin", "NoState"].includes(st.state)) return "";
+    const at = st.self.keyExpiry ? new Date(st.self.keyExpiry) : null;
+    if (!at || isNaN(at)) return "Never (key expiry is off)";
+    const days = Math.round((at - Date.now()) / 86400000);
+    const when = at.toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" });
+    return days < 0 ? `Expired on ${when}` : `${when} (in ${days} day${days === 1 ? "" : "s"})`;
+}
+
+const authKeyInputs = {};
+/* Log in, or log in again before the key expires or to move to another tailnet, with an auth key from the admin console. */
+function authKeyPanel() {
+    const st = S.status;
+    const expiry = keyExpiryText(st);
+    const soon = st?.self?.keyExpiry && (new Date(st.self.keyExpiry) - Date.now()) < 14 * 86400000;
+    // Kept between redraws (the status refreshes every few seconds), so a half-typed key isn't lost.
+    const key = authKeyInputs.key || (authKeyInputs.key = h("input", { type: "password", class: "mono", autocomplete: "off", spellcheck: "false",
+        placeholder: "tskey-auth-…", "aria-label": "Auth key", "data-fk": "authkey", style: "width: 100%" }));
+    const name = authKeyInputs.name || (authKeyInputs.name = h("input", { type: "text", autocomplete: "off", "aria-label": "Device name for the key", "data-fk": "authname" }));
+    name.placeholder = st?.self?.name || "";
+    const submit = async () => {
+        const value = key.value.trim();
+        if (!/^tskey-/.test(value)) return toast("Paste an auth key that starts with tskey-.", true);
+        const loggedIn = st && !["NeedsLogin", "NoState"].includes(st.state);
+        if (loggedIn && !window.confirm("Log this server in again with the key? If the key belongs to another tailnet, the server moves to it. If you reach Cockpit over Tailscale, this session may drop for a moment.")) return;
+        S.busy.authKey = true; render();
+        try {
+            await NET.tailscaleKey({ key: value, hostname: name.value.trim() });
+            key.value = ""; name.value = "";
+            toast("Logged in to Tailscale with the key.");
+            await load();
+        } catch (e) { toast(e.message, true) }
+        finally { S.busy.authKey = false; render() }
+    };
+    return h("div", { class: "panel" },
+        h("div", { class: "panel-title" }, icon("key"), "Auth key", h("span", { class: "spacer" }),
+            expiry ? badge(expiry.startsWith("Expired") ? "Expired" : soon ? "Expires soon" : "Logged in", expiry.startsWith("Expired") || soon ? "bad" : "ok") : null),
+        h("div", { class: "panel-body form" },
+            ...field("Login expires", h("span", {}, expiry || "Not logged in"),
+                helpText("Tailscale logins expire (180 days by default). Before then, log in again with a new key, or turn off key expiry for this device in the admin console.")),
+            S.admin !== true ? needAdmin("Logging in with a key") : [
+                ...field("Auth key", key, helpText(h("span", {}, "Make one in the Tailscale admin console under Settings → Keys → Generate auth key. ",
+                    h("a", { href: "https://login.tailscale.com/admin/settings/keys", target: "_blank", rel: "noopener noreferrer" }, "Open Keys ↗"),
+                    " The key is used once and not stored."))),
+                ...field("Device name", name, helpText("Optional: the name other devices see.")),
+                ...field("", h("div", { class: "row" }, btn(S.busy.authKey ? "Logging in…" : st && !["NeedsLogin", "NoState"].includes(st.state) ? "Log in again with key" : "Log in with key",
+                    () => void submit(), { kind: "primary", ic: "key", disabled: S.busy.authKey })))]));
+}
+
 function aboutPanel() {
     return h("div", { class: "panel" },
         h("div", { class: "panel-title" }, icon("info"), "About"),
         h("div", { class: "panel-body" }, h("dl", { class: "facts" },
-            fact("This page", `Tailscale for Cockpit ${TS.PLUGIN_VERSION}`),
-            fact("Tailscale", S.status?.version || (S.installed === false ? "Not installed" : ""))),
-            h("p", { class: "help" }, "Install, update and remove this page in ",
+            fact("This page", `Network Console ${TS.PLUGIN_VERSION}`),
+            fact("Tailscale", S.status?.version || (S.installed === false ? "Not installed" : "")),
+            fact("This device", S.status?.self ? `${S.status.self.name}${S.status.self.ipv4 ? ` · ${S.status.self.ipv4}` : ""}` : ""),
+            fact("Tailnet", S.status?.tailnet || ""),
+            fact("Login expires", keyExpiryText(S.status) || "")),
+            h("p", { class: "help" }, "Network Console is installed, updated and removed in ",
                 h("a", { href: "#", onclick: e => { e.preventDefault(); cockpit.jump("/cockpit-settings/plugins") } }, "Settings → Plugins"),
-                ". Tailscale itself is updated with the server's packages.")));
+                ". Tailscale itself comes from Tailscale's package repository and is updated with the server's packages (",
+                h("a", { href: "#", onclick: e => { e.preventDefault(); cockpit.jump("/cockpit-settings/updates") } }, "Settings → Package Updates"),
+                ").")));
 }
 
 /* ---------------- start ---------------- */
@@ -506,7 +561,8 @@ function applyTheme() {
 /* Each page loads its own data when opened. */
 function loadPage() {
     if (!S.net) void loadNet();
-    if (S.page === "status") { void loadNet(); void sampleTraffic() }
+    if (S.page === "status") void loadNet();
+    if (!trafficTimer) void sampleTraffic();  // keeps running on every page, so the Status graph has history
     if (S.page === "usage") void loadUsage();
     if (S.page === "firewall" && S.admin === true) void loadFirewall();
     if (S.page === "forwarding") void loadForwarding();

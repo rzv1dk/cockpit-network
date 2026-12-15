@@ -19,5 +19,5 @@ const STATUS = {
     },
 };
 const PREFS = { RouteAll: true, CorpDNS: true, RunSSH: false, ShieldsUp: false, ExitNodeID: "n3", ExitNodeIP: "",
-    ExitNodeAllowLANAccess: false, AdvertiseRoutes: ["192.168.1.0/24"], Hostname: "", WantRunning: true };
+    ExitNodeAllowLANAccess: false, AdvertiseRoutes: ["192.0.2.0/24"], Hostname: "", WantRunning: true };
 if (typeof module !== "undefined") module.exports = { STATUS, PREFS };

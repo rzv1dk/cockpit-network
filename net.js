@@ -52,6 +52,7 @@ const NET = (() => {
         forwardingChange: request => send("forwarding-change", request),
         proxy: () => call(["proxy"]),
         proxyChange: request => send("proxy-change", request),
+        tailscaleKey: request => send("tailscale-key", request),
         caddyInstall: () => call(["caddy-install"]),
         socatInstall: () => call(["socat-install"]),
     };

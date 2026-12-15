@@ -54,6 +54,7 @@ const TS = (() => {
             tx: Number(raw?.TxBytes) || 0,
             tags: Array.isArray(raw?.Tags) ? raw.Tags.map(String) : [],
             routes: Array.isArray(raw?.PrimaryRoutes) ? raw.PrimaryRoutes.map(String) : [],
+            keyExpiry: typeof raw?.KeyExpiry === "string" && !raw.KeyExpiry.startsWith("0001") ? raw.KeyExpiry : "",
             self,
         };
     }
@@ -109,7 +110,7 @@ const TS = (() => {
         const routes = String(text || "").split(/[\s,]+/).filter(Boolean);
         for (const route of routes) {
             if (!(CIDR4.test(route) || (CIDR6.test(route) && route.includes(":"))))
-                throw new Error(`${route} is not a network such as 192.168.1.0/24.`);
+                throw new Error(`${route} is not a network such as 192.0.2.0/24.`);
             if (["0.0.0.0/0", "::/0"].includes(route))
                 throw new Error("To share all internet traffic, turn on \"Offer this server as an exit node\" instead of 0.0.0.0/0.");
         }

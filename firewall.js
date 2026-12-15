@@ -152,15 +152,17 @@ function firewallPage() {
             h("p", {}, `${fw.foreign.length} ufw rule${fw.foreign.length === 1 ? " was" : "s were"} made outside this page. They're kept, and checked after the security rules.`),
             h("table", { class: "grid ports-table foreign" }, h("tbody", {}, fw.foreign.map(r => h("tr", {},
                 h("td", { class: "mono" }, `ufw ${r.spec}`), h("td", {}, r.route ? h("span", { class: "sub" }, "Routed (forwarding)") : r.fromApp ? h("span", { class: "sub" }, "Uses an application profile as the source") : ""),
-                h("td", { class: "act" }, button("Delete", () => {
-                    if (!window.confirm(`Delete this ufw rule?\n\nufw ${r.spec}`)) return;
-                    void fwDo(extra => NET.firewallRules({ op: "delete-other", spec: r.spec, ...extra }), "Deleted the ufw rule.");
-                }, { kind: "danger", disabled: state.fwWorking })))))),
+                h("td", { class: "act" }, h("div", { class: "row-actions" },
+                    button("Edit", () => otherRuleEditor(r), { disabled: state.fwWorking }),
+                    button("Delete", () => {
+                        if (!window.confirm(`Delete this ufw rule?\n\nufw ${r.spec}`)) return;
+                        void fwDo(extra => NET.firewallRules({ op: "delete-other", spec: r.spec, ...extra }), "Deleted the ufw rule.");
+                    }, { kind: "danger", disabled: state.fwWorking }))))))),
             h("div", { class: "toolbar" }, button("Import as security rules", () => {
                 if (!window.confirm(`Turn ${fw.foreign.length} ufw rules into security rules (priorities after the existing ones, same order), so you can edit them here? Traffic is handled the same way afterwards.`)) return;
                 void fwDo(extra => NET.firewallRules({ op: "import", ...extra }), r => `Done: ${r.changed}.`);
             }, { disabled: state.fwWorking })),
-            h("p", { class: "help" }, "Import keeps each rule's action (including Limit and Reject), logging and order; application profiles become their ports. Routed (forwarding) rules can't be security rules and stay here, where they can be deleted.")) : null,
+            h("p", { class: "help" }, "Import keeps each rule's action (including Limit and Reject), logging and order; application profiles become their ports. Routed (forwarding) rules can't be security rules and stay here, where they can be edited or deleted.")) : null,
         panel("Open ports on this server",
             fw.ports.length ? h("table", { class: "grid ports-table" },
                 h("thead", {}, h("tr", {}, ["Port", "Protocol", "Program", "Listening on", "Inbound", ""].map(t => h("th", {}, t)))),
@@ -378,5 +380,27 @@ function nsgEditor(fw, r, preset = {}) {
     });
 }
 
+
+/* A ufw rule made outside this page, edited as its ufw command: the old rule is deleted and the new one added in its place. */
+function otherRuleEditor(r) {
+    const text = h("textarea", { class: "mono", rows: 3, style: "width: 100%", spellcheck: "false", "aria-label": "ufw rule" });
+    text.value = r.spec;
+    const row = (label, ...control) => h("div", { class: "frow" }, h("label", { class: "lbl" }, label), h("div", { class: "ctl" }, ...control));
+    const form = h("div", { class: "form" },
+        row("ufw", text, h("span", { class: "help" }, "The rule as you would type it after sudo ufw, such as: allow in on eth0 from 192.0.2.0/24 to any port 8080 proto tcp comment 'App'. Routed rules start with route."),
+            h("span", { class: "help" }, "Saving checks the rule with ufw first, then deletes the old rule and adds this one in the same place, so the order is kept. If ufw refuses, the old rule is put back.")));
+    modal("Edit ufw rule", form, "Save", async () => {
+        const send = extra => NET.firewallRules({ op: "edit-other", spec: r.spec, newSpec: text.value, ...extra });
+        let result;
+        try { result = await send({}) }
+        catch (e) {
+            if (!String(e.message).startsWith("LOCKOUT:")) throw e;
+            if (!window.confirm(`${e.message.slice(9)}\n\nOnly continue if you can reach this server another way. Continue?`)) throw new Error("Not saved.");
+            result = await send({ acceptLockout: true });
+        }
+        toast(result.changed === "nothing changed" ? "Nothing changed." : "Saved the ufw rule.");
+        await loadFirewall();
+    });
+}
 
 PAGES.firewall = () => firewallPage();

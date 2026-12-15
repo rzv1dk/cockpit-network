@@ -720,6 +720,42 @@ def ufw_delete_spec(spec):
         ufw("--force", "delete", *words)
 
 
+UFW_WORD = re.compile(r"[A-Za-z0-9._:/,@\[\]-]{1,100}")
+
+
+def ufw_spec_clean(text):
+    """A ufw rule typed on the page (without "sudo ufw"), checked word by word and with ufw's own dry run."""
+    text = (text or "").strip()
+    for prefix in ("sudo ", "ufw "):
+        if text.startswith(prefix):
+            text = text[len(prefix):].strip()
+    if not text or len(text) > 400:
+        raise RuntimeError("Enter the ufw rule, such as: allow in on eth0 from 192.0.2.0/24 to any port 8080 proto tcp")
+    try:
+        words = shlex.split(text)
+    except ValueError:
+        raise RuntimeError("The rule has an unmatched quote.") from None
+    rule_words = words[:words.index("comment")] if "comment" in words else words
+    comment = words[len(rule_words) + 1:]
+    if "comment" in words and len(comment) != 1:
+        raise RuntimeError("Put the comment last, in quotes: comment 'My rule'")
+    if comment and (not re.fullmatch(r"[^'\"\\\n]{1,80}", comment[0]) or comment[0].startswith((NSG_TAG, FWD_ROUTE_TAG))):
+        raise RuntimeError("The comment can't use quotes or backslashes, or start with nsg: or cockpit-network: (those are managed here).")
+    for word in rule_words:
+        if not UFW_WORD.fullmatch(word):
+            raise RuntimeError(f"ufw doesn't take \"{word}\" in a rule.")
+    action = rule_words[1:2] if rule_words[:1] == ["route"] else rule_words[:1]
+    if not action or action[0] not in UFW_ACTIONS:
+        raise RuntimeError("Start with allow, deny, reject or limit (or route and one of those).")
+    spec = " ".join(rule_words) + (f" comment '{comment[0]}'" if comment else "")
+    if not ufw_rule_parse("ufw " + spec):
+        raise RuntimeError("That isn't a ufw rule this page can read.")
+    check = tool(["ufw", "--dry-run", *shlex.split(spec)], timeout=30)
+    if check.returncode:
+        raise RuntimeError("ufw refused it: " + ((check.stderr or check.stdout).strip().replace("ERROR: ", "") or "invalid rule"))
+    return spec
+
+
 def nsg_apply(new_rules, previous_rules=None, keep_others=None):
     """Make ufw's rules match: ours first in priority order (inbound, then outbound), then the other rules as they were.
     Only the rules from the first difference on are removed and added again, so small changes are quick."""
@@ -823,6 +859,30 @@ def nsg_change(request):
         ufw_delete_spec(spec)
         log_change(f"deleted ufw rule {spec}", f"ufw delete {spec}", "Firewall")
         return {"changed": f"deleted ufw {spec}"}
+    elif op == "edit-other":
+        spec = request.get("spec")
+        current = ufw_added()
+        if spec not in current or is_nsg(spec):
+            raise RuntimeError("That ufw rule has changed or been removed. Reload the list.")
+        new_spec = ufw_spec_clean(request.get("newSpec"))
+        if ufw_key(new_spec) == ufw_key(spec):
+            return {"changed": "nothing changed"}
+        others = [s for s in current if not is_nsg(s)]
+        if any(ufw_key(o) == ufw_key(new_spec) for o in others if o != spec):
+            raise RuntimeError("ufw already has that rule.")
+        others = [new_spec if o == spec else o for o in others]
+        status = firewall_status()
+        foreign = [ufw_rule_parse("ufw " + o) for o in others]
+        foreign = [f for f in foreign if f and not f["comment"].startswith(FWD_ROUTE_TAG)]
+        for f in foreign:
+            f["appPorts"] = app_ports(f["app"]) if f["app"] else []
+        if status["active"] and nsg_lockout(rules, status["defaults"], status["cockpitPort"]) and request.get("acceptLockout") is not True \
+                and port_allowed(status["foreign"], status["cockpitPort"], "tcp") and not port_allowed(foreign, status["cockpitPort"], "tcp"):
+            raise RuntimeError(f"LOCKOUT: After this change no inbound rule allows Cockpit's port {status['cockpitPort']}, so this page "
+                               "and Cockpit would be cut off once your current connection ends.")
+        applied = nsg_apply(rules, rules, others)
+        log_change(f"changed ufw rule {spec}", f"Was: ufw {spec}\nNow: ufw {new_spec}", "Firewall")
+        return {"changed": f"changed ufw {spec}", "applied": applied}
     elif op == "toggle":
         name, enabled = request.get("name"), request.get("enabled") is True
         if not any(r["name"] == name for r in rules):
@@ -1556,12 +1616,52 @@ def migrate():
     return {"done": done}
 
 
+# ---------- Tailscale auth key ----------
+
+TSKEY_RE = re.compile(r"tskey-[A-Za-z0-9]+-[A-Za-z0-9-]{8,200}(\?[A-Za-z0-9=&_.-]{1,200})?")
+
+
+def tailscale_key(request):
+    """Log in (or re-authenticate) with an auth key. The key only ever sits in a root-only file for the login, never in a
+    command line, the logs or the change record."""
+    binary = shutil.which("tailscale")
+    if not binary:
+        raise RuntimeError("Tailscale isn't installed.")
+    key = (request.get("key") or "").strip()
+    if not TSKEY_RE.fullmatch(key):
+        raise RuntimeError("That isn't a Tailscale auth key. Keys start with tskey- (make one in the admin console: Settings → Keys).")
+    hostname = (request.get("hostname") or "").strip()
+    if hostname and not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", hostname):
+        raise RuntimeError("Device name: letters, digits and hyphens.")
+    folder = Path("/run/cockpit-network")
+    folder.mkdir(mode=0o700, exist_ok=True)
+    os.chmod(folder, 0o700)
+    fd, path = tempfile.mkstemp(dir=folder, prefix="tskey-")
+    try:
+        os.write(fd, key.encode())
+        os.close(fd)
+        argv = [binary, "login", f"--auth-key=file:{path}", "--timeout=90s"] + ([f"--hostname={hostname}"] if hostname else [])
+        done = tool(argv, timeout=120)
+    finally:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+    if done.returncode:
+        text = (done.stderr or done.stdout).replace(key, "tskey-…").strip()
+        raise RuntimeError("Tailscale refused the key: " + (text.splitlines()[-1] if text else "see tailscaled's log") +
+                           " (an expired or already-used single-use key is refused).")
+    log_change("logged in to Tailscale with an auth key", "The key itself isn't recorded." + (f"\nDevice name: {hostname}" if hostname else ""),
+               "Tailscale")
+    return {"changed": "logged in with the key"}
+
+
 def main(args):
     admin_only = not (args[:1] in (["status"], ["usage"]))
     if admin_only and os.geteuid() != 0:
         raise RuntimeError("This needs administrative access.")
     request = None
-    if args[:1] in (["firewall-rules"], ["firewall-enable"], ["firewall-settings"], ["forwarding-change"], ["proxy-change"]):
+    if args[:1] in (["firewall-rules"], ["firewall-enable"], ["firewall-settings"], ["forwarding-change"], ["proxy-change"], ["tailscale-key"]):
         request = json.loads(sys.stdin.read(256 * 1024) or "{}")
         if not isinstance(request, dict):
             raise RuntimeError("Invalid request.")
@@ -1573,7 +1673,7 @@ def main(args):
         "caddy-install": lambda: apt_install("caddy", "Proxy"), "socat-install": lambda: apt_install("socat", "Proxy"),
     }
     with_request = {"firewall-rules": nsg_change, "firewall-enable": firewall_enable, "firewall-settings": firewall_settings,
-                    "forwarding-change": fwd_change, "proxy-change": proxy_change}
+                    "forwarding-change": fwd_change, "proxy-change": proxy_change, "tailscale-key": tailscale_key}
     if len(args) == 1 and args[0] in commands:
         return commands[args[0]]()
     if len(args) == 1 and args[0] in with_request:

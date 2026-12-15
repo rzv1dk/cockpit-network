@@ -13,14 +13,16 @@ from playwright.sync_api import sync_playwright
 
 PREFIX = "network"
 
-def shots(page, name, ready="h1"):
-    """With UI_SHOTS set to a folder: screenshots at two widths, light and dark, for reviewing layout."""
+def shots(page, name, ready="h1", reload=True):
+    """With UI_SHOTS set to a folder: screenshots at two widths, light and dark, for reviewing layout.
+    reload=False keeps an open dialog."""
     folder = os.environ.get("UI_SHOTS")
     if not folder:
         return
     for scheme in ("light", "dark"):
         page.emulate_media(color_scheme=scheme)
-        page.reload()
+        if reload:
+            page.reload()
         page.wait_for_selector(ready, timeout=10000)
         page.wait_for_timeout(600)
         for width in (1280, 1700):
@@ -73,7 +75,7 @@ const FW = {installed: true, canInstall: true, firewalld: false, active: true, c
     tags: {Tailscale: ["100.64.0.0/10"], PrivateNetworks: ["10.0.0.0/8"], LocalNetwork: ["192.0.2.0/24"]},
     rules: [rule("ssh", 100, "inbound", "allow", "22", "tcp", {kind: "any"}), rule("Limit-2222-tcp", 110, "inbound", "limit", "2222", "tcp", {kind: "any"}),
             rule("AllowTailscaleCockpit", 120, "inbound", "allow", "9090", "tcp", {kind: "tag", tag: "Tailscale"})],
-    foreign: [], ports: [{port: 22, proto: "tcp", process: "sshd", addresses: ["all"], allowed: "anywhere"}],
+    foreign: [{spec: "route allow in on wg0 out on eth0", route: true, comment: "", fromApp: ""}], ports: [{port: 22, proto: "tcp", process: "sshd", addresses: ["all"], allowed: "anywhere"}],
     blocked: [{at: NOW - 60, from: "203.0.113.50", to: "192.0.2.10", proto: "tcp", port: "3389", iface: "eth0"}]};
 window.stubSpawn = (argv, input, opts) => {
     argv = argv[0] === "timeout" ? argv.slice(2) : argv;
@@ -89,7 +91,7 @@ window.stubSpawn = (argv, input, opts) => {
         if (c === "forwarding") return JSON.stringify(FWD);
         if (c === "proxy") return JSON.stringify(PROXY);
         if (c === "firewall") return JSON.stringify(FW);
-        if (c === "forwarding-change" || c === "proxy-change" || c === "firewall-rules") { (window.changes = window.changes || []).push({c, req}); return JSON.stringify({changed: "done"}); }
+        if (c === "forwarding-change" || c === "proxy-change" || c === "firewall-rules" || c === "tailscale-key") { (window.changes = window.changes || []).push({c, req}); return JSON.stringify({changed: "done"}); }
         if (c === "vnstat-install") { window.noVnstat = false; return JSON.stringify({installed: "vnstat"}); }
         return JSON.stringify({});
     }
@@ -151,7 +153,19 @@ with tempfile.TemporaryDirectory() as folder:
         page.wait_for_selector(".net-table tr:has-text('eth0') >> text=192.0.2.10/24", timeout=10000)
         assert page.locator(".net-table tr:has-text('lo')").count() == 0, "loopback is hidden until asked for"
         page.wait_for_selector(".net-table tr:has-text('eth0') div.rx:has-text('bit/s')", timeout=10000)
-        page.wait_for_selector(".net-table tr:has-text('eth0') svg.spark polyline", timeout=10000)
+        page.wait_for_selector(".net-table tr:has-text('eth0') svg.spark polyline", state="attached", timeout=10000)
+        # The graph's range: 1 to 30 minutes, remembered; long ranges are averaged into at most 120 points.
+        assert page.locator("select[aria-label='Traffic graph range'] option").all_inner_texts() == \
+            ["Last 1 minute", "Last 2 minutes", "Last 5 minutes", "Last 10 minutes", "Last 30 minutes"]
+        assert page.input_value("select[aria-label='Traffic graph range']") == "2"
+        page.select_option("select[aria-label='Traffic graph range']", "30")
+        assert page.evaluate("localStorage.getItem('cockpit-network:traffic-range')") == "30"
+        assert page.input_value("select[aria-label='Traffic graph range']") == "30"
+        win = page.evaluate("""(() => { const t = Date.now(), s = Array.from({length: 900}, (_, i) => ({at: t - (899 - i) * 2000, rx: i, tx: 1}));
+            const w30 = trafficWindow(s, 30), w1 = trafficWindow(s, 1); return [w30.shown.length, w1.shown.length, Math.round(w30.shown[0].rx)] })()""")
+        assert win[0] <= 120 and win[0] >= 100 and win[1] == 31 and win[2] < 10, win
+        page.wait_for_selector(".net-table tr:has-text('eth0') .spark-sub:has-text('peak')", timeout=10000)
+        page.select_option("select[aria-label='Traffic graph range']", "2")
         page.click("button:text-is('Run checks')")
         page.wait_for_selector("text=203.0.113.77", timeout=10000)
         assert page.locator("table.grid >> text=Failed").count() == 0
@@ -231,6 +245,16 @@ with tempfile.TemporaryDirectory() as folder:
         page.select_option(".modal select[aria-label='Service']", "HTTPS")
         page.locator(".modal button:text-is('Add')").click()
         page.wait_for_function("(window.changes || []).some(c => c.c === 'firewall-rules')", timeout=10000)
+        page.wait_for_selector(".overlay", state="detached", timeout=10000)
+        # A ufw rule made elsewhere is edited as its command.
+        page.click(".foreign tr:has-text('route allow in on wg0') button:text-is('Edit')")
+        assert page.input_value(".modal textarea[aria-label='ufw rule']") == "route allow in on wg0 out on eth0"
+        shots(page, "firewall-edit-ufw", ready=".modal", reload=False)
+        page.fill(".modal textarea[aria-label='ufw rule']", "route deny in on wg0 out on eth0")
+        page.locator(".modal button:text-is('Save')").click()
+        page.wait_for_function("(window.changes || []).some(c => c.req.op === 'edit-other')", timeout=10000)
+        edit = [c for c in changes(page) if c["req"].get("op") == "edit-other"][0]["req"]
+        assert edit == {"op": "edit-other", "spec": "route allow in on wg0 out on eth0", "newSpec": "route deny in on wg0 out on eth0"}, edit
         page.close()
 
         # vnStat missing: Install button.
@@ -262,13 +286,23 @@ with tempfile.TemporaryDirectory() as folder:
         page.locator(".opt:has-text('Tailscale SSH') .switch").click()
         page.wait_for_function("window.ranCommands.some(c => c.argv.join(' ') === 'tailscale set --ssh=true')", timeout=5000)
         before = len(commands(page, ["tailscale", "set"]))
-        page.fill("[data-fk=routes]", "192.168.1.0/24, 10.0.0.0/33")
+        page.fill("[data-fk=routes]", "192.0.2.0/24, 10.0.0.0/33")
         page.click("button:has-text('Save')")
         page.wait_for_selector(".toast.bad:has-text('not a network')", timeout=5000)
         assert len(commands(page, ["tailscale", "set"])) == before, "an invalid route ran nothing"
-        page.fill("[data-fk=routes]", "192.168.1.0/24, 10.0.0.0/8")
+        page.fill("[data-fk=routes]", "192.0.2.0/24, 10.0.0.0/8")
         page.click("button:has-text('Save')")
-        page.wait_for_function("window.ranCommands.some(c => c.argv.join(' ') === 'tailscale set --advertise-routes=192.168.1.0/24,10.0.0.0/8')", timeout=5000)
+        page.wait_for_function("window.ranCommands.some(c => c.argv.join(' ') === 'tailscale set --advertise-routes=192.0.2.0/24,10.0.0.0/8')", timeout=5000)
+        # Auth key: logging in again with a key from the admin console; the key is cleared afterwards.
+        assert page.locator(".panel:has-text('About') >> text=Network Console 1.0.0").count() == 1
+        page.fill("[data-fk=authkey]", "tskey-auth-kTEST123-abcdefghijklmnop")
+        page.fill("[data-fk=authname]", "nas-2")
+        page.click("button:has-text('Log in again with key')")
+        page.wait_for_function("(window.changes || []).some(c => c.c === 'tailscale-key')", timeout=5000)
+        sent = [c for c in changes(page) if c["c"] == "tailscale-key"][0]["req"]
+        assert sent == {"key": "tskey-auth-kTEST123-abcdefghijklmnop", "hostname": "nas-2"}, sent
+        page.wait_for_function("document.querySelector('[data-fk=authkey]').value === ''", timeout=5000)
+        assert not any("tskey-" in " ".join(c["argv"]) for c in page.evaluate("window.ranCommands")), "the key never goes on a command line"
         page.click("button:has-text('Disconnect')")
         page.locator(".modal button:has-text('Disconnect')").click()
         page.wait_for_function("window.ranCommands.some(c => c.argv.join(' ') === 'tailscale down')", timeout=5000)

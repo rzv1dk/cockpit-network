@@ -133,4 +133,20 @@ for bad in ({"destinationPorts": "70000"}, {"destinationPorts": "90-80"}, {"prio
         raise AssertionError(f"{bad} should be refused")
 print("Firewall rule parsing, expansion and lockout tests passed.")
 
+# Editing a ufw rule made outside the page: the text is checked word by word, then by ufw's dry run.
+from types import SimpleNamespace
+dry = []
+m.tool = lambda argv, timeout=60: dry.append(argv) or SimpleNamespace(returncode=0, stdout="", stderr="")
+assert m.ufw_spec_clean("sudo ufw allow in on eth0 to any port 8080 proto tcp comment 'Web app'") == \
+    "allow in on eth0 to any port 8080 proto tcp comment 'Web app'"
+assert dry[-1] == ["ufw", "--dry-run", "allow", "in", "on", "eth0", "to", "any", "port", "8080", "proto", "tcp", "comment", "Web app"]
+assert m.ufw_spec_clean("route allow in on wg0 out on eth0") == "route allow in on wg0 out on eth0"
+for text, message in [("", "Enter the ufw rule"), ("allow 22; reboot", "doesn't take"), ("delete allow 22", "Start with allow"),
+                      ("allow 80 comment 'nsg:x'", "managed here"), ("allow 80 comment 'a' extra", "comment last"),
+                      ("allow 80 comment", "comment last"), ("allow 'unterminated", "unmatched quote"), ("allow $(id)", "doesn't take")]:
+    fails(lambda t=text: m.ufw_spec_clean(t), message)
+m.tool = lambda argv, timeout=60: SimpleNamespace(returncode=1, stdout="ERROR: Bad port '99999'", stderr="")
+fails(lambda: m.ufw_spec_clean("allow to any port 99999"), "ufw refused it: Bad port")
+print("ufw rule editing checks passed.")
+
 print("Port forwarding, Caddy and socat validation and generated config tests passed.")

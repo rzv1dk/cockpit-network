@@ -40,20 +40,20 @@ const plain = value => JSON.parse(JSON.stringify(value));  // values made in the
     assert.deepStrictEqual(plain(TS.parseStatus("{}").peers), []);
 
     // Prefs: exit node advertising is read from the 0.0.0.0/0 and ::/0 routes.
-    const prefs = TS.parsePrefs(JSON.stringify({ ...PREFS, AdvertiseRoutes: ["192.168.1.0/24", "0.0.0.0/0", "::/0"] }));
+    const prefs = TS.parsePrefs(JSON.stringify({ ...PREFS, AdvertiseRoutes: ["192.0.2.0/24", "0.0.0.0/0", "::/0"] }));
     assert(prefs.acceptRoutes && prefs.acceptDNS && !prefs.ssh && prefs.advertiseExitNode);
-    assert.deepStrictEqual(Array.from(prefs.advertiseRoutes), ["192.168.1.0/24"]);
+    assert.deepStrictEqual(Array.from(prefs.advertiseRoutes), ["192.0.2.0/24"]);
 
     // "tailscale set" arguments.
     assert.deepStrictEqual(Array.from(TS.setArgs({ acceptRoutes: false, ssh: true })), ["tailscale", "set", "--accept-routes=false", "--ssh=true"]);
     assert.deepStrictEqual(Array.from(TS.setArgs({ exitNode: "100.64.0.3" })), ["tailscale", "set", "--exit-node=100.64.0.3"]);
     assert.deepStrictEqual(Array.from(TS.setArgs({ exitNode: "" })), ["tailscale", "set", "--exit-node="]);
-    assert.deepStrictEqual(Array.from(TS.setArgs({ advertiseRoutes: "192.168.1.0/24, 10.0.0.0/8 fd00::/8" })),
-        ["tailscale", "set", "--advertise-routes=192.168.1.0/24,10.0.0.0/8,fd00::/8"]);
+    assert.deepStrictEqual(Array.from(TS.setArgs({ advertiseRoutes: "192.0.2.0/24, 10.0.0.0/8 fd00::/8" })),
+        ["tailscale", "set", "--advertise-routes=192.0.2.0/24,10.0.0.0/8,fd00::/8"]);
     assert.deepStrictEqual(Array.from(TS.setArgs({ advertiseRoutes: "" })), ["tailscale", "set", "--advertise-routes="]);
     assert.deepStrictEqual(Array.from(TS.setArgs({ hostname: "nas-2" })), ["tailscale", "set", "--hostname=nas-2"]);
     for (const [change, message] of [
-        [{ acceptRoutes: "yes" }, /Invalid value/], [{ advertiseRoutes: "192.168.1.0/33" }, /not a network/],
+        [{ acceptRoutes: "yes" }, /Invalid value/], [{ advertiseRoutes: "192.0.2.0/33" }, /not a network/],
         [{ advertiseRoutes: "0.0.0.0/0" }, /Offer this server as an exit node/], [{ advertiseRoutes: "192.0.2.4/24;rm -rf /" }, /not a network/],
         [{ hostname: "bad name" }, /letters, digits and hyphens/], [{ hostname: "-x" }, /letters/],
         [{ exitNode: "--login-server=https://evil" }, /Choose an exit node/], [{ unknown: 1 }, /Unknown setting/], [{}, /Nothing to change/],

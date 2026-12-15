@@ -30,12 +30,15 @@ async function loadServe() {
     render();
 }
 
-/* Live traffic: counters every 2 seconds while the Status page is open; the last 60 samples per interface. */
+/* Live traffic: counters every 2 seconds while Network Console is open (on any of its pages, so the history builds up),
+   kept for 30 minutes per interface. The Status page graphs the range chosen in its dropdown. */
+const TRAFFIC_KEEP = 30 * 60 * 1000;
+const TRAFFIC_RANGES = [[1, "1 minute"], [2, "2 minutes"], [5, "5 minutes"], [10, "10 minutes"], [30, "30 minutes"]];
 let trafficTimer = null, trafficRun = 0;
 async function sampleTraffic() {
     clearTimeout(trafficTimer);
     const run = ++trafficRun;  // only the newest loop keeps going
-    if (S.page !== "status" || document.hidden) return;
+    if (document.hidden) return;  // restarted when the page is shown again
     try {
         const now = await NET.counters();
         if (run !== trafficRun) return;
@@ -44,20 +47,51 @@ async function sampleTraffic() {
             if (prev && c.at > prev.at && c.rx >= prev.rx && c.tx >= prev.tx) {
                 const secs = (c.at - prev.at) / 1000;
                 const series = S.rates[name] || (S.rates[name] = []);
-                series.push({ rx: (c.rx - prev.rx) / secs, tx: (c.tx - prev.tx) / secs });
-                if (series.length > 60) series.shift();
+                series.push({ at: c.at, rx: (c.rx - prev.rx) / secs, tx: (c.tx - prev.tx) / secs });
+                while (series.length && series[0].at < c.at - TRAFFIC_KEEP) series.shift();
             }
         }
         S.counters = now;
-        render();
+        if (S.page === "status") render();
     } catch (_) { /* counters unavailable: the table still shows totals */ }
     if (run === trafficRun) trafficTimer = setTimeout(sampleTraffic, 2000);
 }
-function sparkline(series) {
-    const w = 120, hgt = 28;
-    if (!series || series.length < 2) return h("span", { class: "sub" }, "—");
-    const max = Math.max(1, ...series.map(s => Math.max(s.rx, s.tx)));
-    const pts = key => series.map((s, i) => `${(i / (series.length - 1) * w).toFixed(1)},${(hgt - 2 - s[key] / max * (hgt - 4)).toFixed(1)}`).join(" ");
+document.addEventListener("visibilitychange", () => { if (!document.hidden) void sampleTraffic() });
+function trafficMinutes() {
+    if (!S.trafficRange) {
+        let saved = 2;
+        try { saved = Number(localStorage.getItem("cockpit-network:traffic-range")) || 2 } catch (_) { /* storage unavailable */ }
+        S.trafficRange = TRAFFIC_RANGES.some(([m]) => m === saved) ? saved : 2;
+    }
+    return S.trafficRange;
+}
+function setTrafficMinutes(minutes) {
+    S.trafficRange = minutes;
+    try { localStorage.setItem("cockpit-network:traffic-range", String(minutes)) } catch (_) { /* storage unavailable */ }
+    render();
+}
+/* The samples in the chosen range, averaged into at most `points` buckets so long ranges stay readable. */
+function trafficWindow(series, minutes, points = 120) {
+    const end = series.length ? series[series.length - 1].at : Date.now();
+    const start = end - minutes * 60 * 1000;
+    const shown = series.filter(s => s.at >= start);
+    if (shown.length <= points) return { start, end, shown };
+    const size = (end - start) / points, buckets = [];
+    for (const s of shown) {
+        const i = Math.min(points - 1, Math.floor((s.at - start) / size));
+        const b = buckets[i] || (buckets[i] = { at: 0, rx: 0, tx: 0, n: 0 });
+        b.at += s.at; b.rx += s.rx; b.tx += s.tx; b.n += 1;
+    }
+    return { start, end, shown: buckets.filter(Boolean).map(b => ({ at: b.at / b.n, rx: b.rx / b.n, tx: b.tx / b.n })) };
+}
+function sparkline(series, minutes) {
+    const w = 160, hgt = 30;
+    const { start, end, shown } = trafficWindow(series || [], minutes);
+    if (shown.length < 2) return h("span", { class: "sub" }, "—");
+    const max = Math.max(1, ...shown.map(s => Math.max(s.rx, s.tx)));
+    // x follows time across the whole range, so a range that isn't full yet fills in from the right.
+    const x = at => ((at - start) / Math.max(1, end - start) * w).toFixed(1);
+    const pts = key => shown.map(s => `${x(s.at)},${(hgt - 2 - s[key] / max * (hgt - 4)).toFixed(1)}`).join(" ");
     const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
     svg.setAttribute("viewBox", `0 0 ${w} ${hgt}`); svg.setAttribute("class", "spark"); svg.setAttribute("aria-hidden", "true");
     for (const [key, cls] of [["rx", "rx"], ["tx", "tx"]]) {
@@ -65,7 +99,13 @@ function sparkline(series) {
         line.setAttribute("points", pts(key)); line.setAttribute("class", cls);
         svg.append(line);
     }
-    return svg;
+    const raw = (series || []).filter(s => s.at >= start);
+    const peak = key => Math.max(...raw.map(s => s[key]));
+    const avg = key => raw.reduce((t, s) => t + s[key], 0) / raw.length;
+    const have = Math.round((end - raw[0].at) / 60000);
+    return h("div", { class: "spark-cell", title: `Last ${minutes} min${have < minutes ? ` (${have || "<1"} min collected so far)` : ""}\n` +
+            `In: average ${fmtRate(avg("rx"))}, peak ${fmtRate(peak("rx"))}\nOut: average ${fmtRate(avg("tx"))}, peak ${fmtRate(peak("tx"))}` },
+        svg, h("div", { class: "spark-sub sub" }, `peak ↓ ${fmtRate(peak("rx"))} ↑ ${fmtRate(peak("tx"))}`));
 }
 
 /* ---------- Status ---------- */
@@ -80,6 +120,7 @@ PAGES.status = () => {
     const showLo = S.showLoopback;
     const list = n.interfaces.filter(i => showLo || i.kind !== "Loopback");
     const checks = S.checks;
+    const minutes = trafficMinutes();
     return [head,
         panel("Overview", h("div", { class: "fw-overview net-facts" },
             fact("Host name", n.fqdn ? h("span", {}, n.hostname, h("div", { class: "sub" }, n.fqdn)) : n.hostname),
@@ -92,7 +133,10 @@ PAGES.status = () => {
         panel("Interfaces",
             h("table", { class: "grid net-table" },
                 h("colgroup", {}, h("col", { class: "c-if" }), h("col"), h("col", { class: "c-st" }), h("col", { class: "c-rate" }), h("col", { class: "c-spark" }), h("col", { class: "c-tot" })),
-                h("thead", {}, h("tr", {}, ["Interface", "Addresses", "State", "Now (in / out)", "Last 2 minutes", "Since start (in / out)"].map(t => h("th", {}, t)))),
+                h("thead", {}, h("tr", {}, h("th", {}, "Interface"), h("th", {}, "Addresses"), h("th", {}, "State"), h("th", {}, "Now (in / out)"),
+                    h("th", { class: "range-th" }, h("select", { class: "range-select", "aria-label": "Traffic graph range", onchange: e => setTrafficMinutes(Number(e.target.value)) },
+                        TRAFFIC_RANGES.map(([m, label]) => h("option", { value: m, selected: m === minutes ? "" : null }, `Last ${label}`)))),
+                    h("th", {}, "Since start (in / out)"))),
                 h("tbody", {}, list.map(i => {
                     const series = S.rates[i.name] || [];
                     const now = series[series.length - 1];
@@ -103,7 +147,7 @@ PAGES.status = () => {
                         h("td", {}, i.state === "up" ? badge("Up", "ok") : i.state === "unknown" && i.up ? badge("Up", "ok") : badge(i.state === "down" ? "Down" : i.state, i.state === "down" ? "bad" : ""),
                             i.rxErrors + i.txErrors ? h("div", { class: "sub" }, `${i.rxErrors + i.txErrors} errors`) : null),
                         h("td", { class: "mono" }, now ? [h("div", { class: "rx" }, `↓ ${fmtRate(now.rx)}`), h("div", { class: "tx" }, `↑ ${fmtRate(now.tx)}`)] : h("span", { class: "sub" }, "Measuring…")),
-                        h("td", {}, sparkline(series)),
+                        h("td", {}, sparkline(series, minutes)),
                         h("td", { class: "mono" }, h("div", {}, `↓ ${fmtBytes(i.rx)}`), h("div", {}, `↑ ${fmtBytes(i.tx)}`)));
                 }))),
             h("div", { class: "toolbar" }, h("label", { class: "check" }, h("input", { type: "checkbox", checked: showLo, onchange: e => { S.showLoopback = e.target.checked; render() } }), " Show loopback and link-local addresses"),
@@ -189,7 +233,7 @@ function fwdEditor(f, r) {
     const toPort = h("input", { type: "number", class: "short", min: 1, max: 65535, value: v.toPort, "aria-label": "Destination port" });
     const iface = h("select", { "aria-label": "Arriving on" }, [["", "Any interface"], ...f.interfaces.filter(i => i !== "lo").map(i => [i, i])]
         .map(([val, l]) => h("option", { value: val, selected: val === v.iface }, l)));
-    const sources = h("textarea", { rows: 2, class: "mono", placeholder: "Any. Or addresses and ranges: 192.168.1.0/24, 100.64.0.0/10", "aria-label": "Allowed sources" }, (v.sources || []).join(", "));
+    const sources = h("textarea", { rows: 2, class: "mono", placeholder: "Any. Or addresses and ranges: 192.0.2.0/24, 100.64.0.0/10", "aria-label": "Allowed sources" }, (v.sources || []).join(", "));
     const name = h("input", { type: "text", value: v.name || "", maxlength: 63, placeholder: "Web-to-Emby", "aria-label": "Name" });
     const description = h("input", { type: "text", value: v.description, maxlength: 140, "aria-label": "Description" });
     const enabled = h("input", { type: "checkbox", checked: v.enabled !== false });
