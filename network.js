@@ -160,7 +160,9 @@ PAGES.status = () => {
                     h("td", {}, c.ok ? badge("OK", "ok") : badge("Failed", "bad")), h("td", { class: "sub" }, c.detail))))) : null,
             h("div", { class: "toolbar" }, button(S.busy.checks ? "Checking…" : checks ? "Run again" : "Run checks", () => void doChange("checks",
                 async () => { S.checks = await NET.checks() }, null), { kind: checks ? "" : "primary", disabled: S.busy.checks || S.admin !== true }),
-                S.admin !== true ? h("span", { class: "sub" }, "Needs administrative access.") : null))];
+                S.admin !== true ? h("span", { class: "sub" }, "Needs administrative access.") : null)),
+        typeof PluginUpdate === "undefined" ? null : panel("Network version", PluginUpdate.panel({ name: "Network",
+            repo: "rzv1dk/cockpit-network", installer: "network", version: TS.PLUGIN_VERSION, versionFile: "VERSION" }))];
 };
 
 /* ---------- Usage ---------- */

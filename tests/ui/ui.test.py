@@ -44,7 +44,7 @@ window.stubFiles = window.stubFiles || {};
 Object.defineProperty(window.stubFiles, "/proc/net/dev", { get() { ticks++; return "Inter-|\n face |\n" +
     `  eth0: ${1000000 + ticks * 250000} 0 0 0 0 0 0 0 ${500000 + ticks * 40000} 0 0 0 0 0 0 0\n` +
     `tailscale0: ${2000 + ticks * 1000} 0 0 0 0 0 0 0 ${1000 + ticks * 500} 0 0 0 0 0 0 0\n    lo: 10 0 0 0 0 0 0 0 10 0 0 0 0 0 0 0\n` } });
-const NETSTATUS = {hostname: "homeserver", fqdn: "homeserver.lan", forwarding: false, timezone: "Australia/Adelaide", tailscale: true, version: "1.1.2",
+const NETSTATUS = {hostname: "homeserver", fqdn: "homeserver.lan", forwarding: false, timezone: "Etc/UTC", tailscale: true, version: "1.2.0",
   routes: [{gateway: "192.0.2.1", dev: "eth0", family: "IPv4"}], dns: [{server: "192.0.2.1", scope: "eth0"}, {server: "1.1.1.1", scope: "Global"}],
   interfaces: [
    {name: "lo", kind: "Loopback", state: "unknown", up: true, mac: "", mtu: 65536, speed: null, addresses: [{address: "127.0.0.1", prefix: 8, family: "inet", scope: "host"}], rx: 10, tx: 10, rxErrors: 0, txErrors: 0},
@@ -70,7 +70,7 @@ const SERVE = {TCP: {"443": {HTTPS: true}}, Web: {"homeserver.tail1234.ts.net:44
   AllowFunnel: {"homeserver.tail1234.ts.net:443": true}};
 const rule = (name, priority, direction, action, ports, protocol, source, extra = {}) => ({name, priority, direction, action,
     destinationPorts: ports, protocol, source, sourcePorts: "*", destination: {kind: "any"}, iface: "", description: "", ...extra});
-const FW = {installed: true, canInstall: true, firewalld: false, active: true, cockpitPort: 9090, sshPort: 22, timezone: "Australia/Adelaide",
+const FW = {installed: true, canInstall: true, firewalld: false, active: true, cockpitPort: 9090, sshPort: 22, timezone: "Etc/UTC",
     interfaces: ["lo", "eth0", "tailscale0"], lockout: false, access: {cockpit: "some", ssh: "anywhere"},
     defaults: {incoming: "deny", outgoing: "allow", routed: "deny", ipv6: true, logging: "low"},
     tags: {Tailscale: ["100.64.0.0/10"], PrivateNetworks: ["10.0.0.0/8"], LocalNetwork: ["192.0.2.0/24"]},
@@ -81,6 +81,9 @@ const FW = {installed: true, canInstall: true, firewalld: false, active: true, c
 window.stubSpawn = (argv, input, opts) => {
     argv = argv[0] === "timeout" ? argv.slice(2) : argv;
     window.ranCommands.push({ argv, admin: opts.superuser === "require", input });
+    // GitHub, for the version panel: the main branch is newer than the latest release.
+    if (argv[0] === "curl") return argv[argv.length - 1].includes("api.github.com") ? JSON.stringify({tag_name: "v1.0.0"}) : "9.9.9\n";
+    if (argv[0] === "/usr/local/sbin/cockpit-plugins-update") return "== network\n  installing 9.9.9 from the main branch on GitHub\n";
     if (argv[0] === "/usr/local/sbin/cockpit-network-runner") {
         const c = argv[1], req = input ? JSON.parse(input) : null;
         if (c === "status") return JSON.stringify(NETSTATUS);
@@ -151,6 +154,14 @@ with tempfile.TemporaryDirectory() as folder:
             assert (page.locator(".topbar .chip.state").count() == 1) == (name in ("tailscale", "devices", "tailscale-settings"))
             page.wait_for_timeout(300)
             shots(page, name)
+        # The Overview's version panel: GitHub has a newer version; Update now runs the installer for this plugin only.
+        page.goto(f"{base}?n=19#/status")
+        page.wait_for_selector(".pu >> text=Update available: v9.9.9 (main branch)", timeout=10000)
+        page.click(".pu button:text-is('Update now')")
+        page.wait_for_selector(".pu >> text=Finished: reload Cockpit to load the new version", timeout=10000)
+        ran = [c for c in page.evaluate("window.ranCommands") if c["argv"][0] == "/usr/local/sbin/cockpit-plugins-update"]
+        assert ran and ran[0]["argv"] == ["/usr/local/sbin/cockpit-plugins-update", "--user", "tester", "--only", "network"] and ran[0]["admin"], ran
+        page.evaluate("sessionStorage.clear()")
         # Status: interfaces, live traffic from /proc/net/dev, and the connectivity checks.
         page.goto(f"{base}?n=20#/status")
         page.wait_for_selector(".net-table tr:has-text('eth0') >> text=192.0.2.10/24", timeout=10000)
@@ -334,7 +345,7 @@ with tempfile.TemporaryDirectory() as folder:
         page.click("button:has-text('Save')")
         page.wait_for_function("window.ranCommands.some(c => c.argv.join(' ') === 'tailscale set --advertise-routes=192.0.2.0/24,10.0.0.0/8')", timeout=5000)
         # Auth key: logging in again with a key from the admin console; the key is cleared afterwards.
-        assert page.locator(".panel:has-text('About') >> text=Network 1.1.2").count() == 1
+        assert page.locator(".panel:has-text('About') >> text=Network 1.2.0").count() == 1
         page.fill("[data-fk=authkey]", "tskey-auth-kTEST123-abcdefghijklmnop")
         page.fill("[data-fk=authname]", "nas-2")
         page.click("button:has-text('Log in again with key')")
