@@ -551,9 +551,9 @@ function aboutPanel() {
             fact("Tailnet", S.status?.tailnet || ""),
             fact("Login expires", keyExpiryText(S.status) || "")),
             h("p", { class: "help" }, "Network is installed, updated and removed in ",
-                h("a", { href: "#", onclick: e => { e.preventDefault(); cockpit.jump("/cockpit-settings/plugins") } }, "Updates → Plugins"),
+                h("a", { href: "#", onclick: e => { e.preventDefault(); cockpit.jump("/cockpit-updates/plugins") } }, "Updates → Plugins"),
                 ". Tailscale itself comes from Tailscale's package repository and is updated with the server's packages (",
-                h("a", { href: "#", onclick: e => { e.preventDefault(); cockpit.jump("/cockpit-settings/updates") } }, "Updates → Package Updates"),
+                h("a", { href: "#", onclick: e => { e.preventDefault(); cockpit.jump("/cockpit-updates/updates") } }, "Updates → Package Updates"),
                 ").")));
 }
 

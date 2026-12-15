@@ -571,7 +571,7 @@ PAGES.settings = () => {
         pageHead("Settings", "Alerts, and where Network keeps its settings and records. Tailscale's own options are under Tailscale > Options."),
         panel("Alerts", h("p", {}, "Updates' notifications can tell you when the firewall is turned off, with the other plugins' alerts (Updates > Settings > Notifications)."),
             a && a.notify === false ? h("p", { class: "help" }, "Updates' notification helper isn't installed; update Updates to add it.") : null,
-            h("div", { class: "toolbar" }, button("Open Notifications", () => cockpit.jump("/cockpit-settings/settings")))),
+            h("div", { class: "toolbar" }, button("Open Notifications", () => cockpit.jump("/cockpit-updates/settings")))),
         panel("About",
             a?.error ? h("div", { class: "banner bad" }, h("div", { class: "txt" }, a.error)) : null,
             h("div", { class: "about-grid" },
@@ -580,7 +580,7 @@ PAGES.settings = () => {
                 row("Settings", a?.settings), row("State", a?.state), row("Change records", a?.logs)),
             a?.version && a.version !== TS.PLUGIN_VERSION ? h("div", { class: "banner warn" }, h("div", { class: "txt" }, "This page and its helper are different versions. Update Network in Updates > Plugins.")) : null,
             h("p", { class: "help" }, "Network is installed, updated and removed in ",
-                h("a", { href: "#", onclick: e => { e.preventDefault(); cockpit.jump("/cockpit-settings/plugins") } }, "Updates > Plugins"),
+                h("a", { href: "#", onclick: e => { e.preventDefault(); cockpit.jump("/cockpit-updates/plugins") } }, "Updates > Plugins"),
                 ". Removing it leaves the firewall, forwarding, proxies and Tailscale running as they are.")),
     ];
 };
