@@ -217,7 +217,7 @@ const NAV = [
 ];
 const TAILSCALE_PAGES = ["tailscale", "devices", "tailscale-settings"];
 
-/* Without administrative access Network Console shows nothing about the network: everything is dropped from memory. */
+/* Without administrative access Network shows nothing about the network: everything is dropped from memory. */
 function forgetData() {
     clearTimeout(trafficTimer); trafficTimer = null; trafficRun++;
     clearTimeout(pollTimer);
@@ -230,7 +230,7 @@ function lockedView() {
         h("div", { class: "panel-body" },
             h("div", { class: "locked-icon" }, icon("lock")),
             h("h1", {}, "Administrative access needed"),
-            h("p", {}, "Network Console shows and changes this server's network, firewall, forwarding, proxies and Tailscale, so it only opens with administrative access."),
+            h("p", {}, "Network shows and changes this server's network, firewall, forwarding, proxies and Tailscale, so it only opens with administrative access."),
             h("p", { class: "sub" }, "Use Turn on administrative access (Limited access) in Cockpit's top bar. This page opens as soon as it's on."))));
 }
 function render() {
@@ -243,7 +243,7 @@ function render() {
     const counts = { devices: S.status?.peers.length };
     document.getElementById("app").replaceChildren(
         h("header", { class: "topbar" },
-            h("div", { class: "brand", title: `Network Console ${TS.PLUGIN_VERSION}` }, h("span", { class: "logo" }, icon("network")), "Network Console",
+            h("div", { class: "brand", title: `Network ${TS.PLUGIN_VERSION}` }, h("span", { class: "logo" }, icon("network")), "Network",
                 h("span", { class: "sub" }, `v${TS.PLUGIN_VERSION}`)),
             h("span", { class: "spacer" }),
             state && TAILSCALE_PAGES.includes(S.page) ? h("span", { class: `chip state ${state[1]}` }, h("span", { class: "dot" }), `Tailscale: ${state[0]}`) : null,
@@ -554,12 +554,12 @@ function aboutPanel() {
     return h("div", { class: "panel" },
         h("div", { class: "panel-title" }, icon("info"), "About"),
         h("div", { class: "panel-body" }, h("dl", { class: "facts" },
-            fact("This page", `Network Console ${TS.PLUGIN_VERSION}`),
+            fact("This page", `Network ${TS.PLUGIN_VERSION}`),
             fact("Tailscale", S.status?.version || (S.installed === false ? "Not installed" : "")),
             fact("This device", S.status?.self ? `${S.status.self.name}${S.status.self.ipv4 ? ` · ${S.status.self.ipv4}` : ""}` : ""),
             fact("Tailnet", S.status?.tailnet || ""),
             fact("Login expires", keyExpiryText(S.status) || "")),
-            h("p", { class: "help" }, "Network Console is installed, updated and removed in ",
+            h("p", { class: "help" }, "Network is installed, updated and removed in ",
                 h("a", { href: "#", onclick: e => { e.preventDefault(); cockpit.jump("/cockpit-settings/plugins") } }, "Settings → Plugins"),
                 ". Tailscale itself comes from Tailscale's package repository and is updated with the server's packages (",
                 h("a", { href: "#", onclick: e => { e.preventDefault(); cockpit.jump("/cockpit-settings/updates") } }, "Settings → Package Updates"),

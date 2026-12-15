@@ -1,4 +1,4 @@
-/* Network Console – the Status, Usage, Port forwarding and Proxy pages. */
+/* Network – the Status, Usage, Port forwarding and Proxy pages. */
 "use strict";
 
 /* ---------- loading ---------- */
@@ -30,7 +30,7 @@ async function loadServe() {
     render();
 }
 
-/* Live traffic: counters every 2 seconds while Network Console is open (on any of its pages, so the history builds up),
+/* Live traffic: counters every 2 seconds while Network is open (on any of its pages, so the history builds up),
    kept for 30 minutes per interface. The Status page graphs the range chosen in its dropdown. */
 const TRAFFIC_KEEP = 30 * 60 * 1000;
 const TRAFFIC_RANGES = [[1, "1 minute"], [2, "2 minutes"], [5, "5 minutes"], [10, "10 minutes"], [30, "30 minutes"]];

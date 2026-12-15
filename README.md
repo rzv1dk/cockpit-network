@@ -1,12 +1,12 @@
-# Network Console for Cockpit
+# Network for Cockpit
 
-A [Cockpit](https://cockpit-project.org/) page for a server's network: what it is connected to and how much it uses, the firewall, port forwarding, proxies that publish services by name or port, and [Tailscale](https://tailscale.com/). It uses the same layout as Settings, Storage Console, Cloud Sync and Media Manager, and appears under **System** in Cockpit's menu as **Network Console**. It grew out of the Tailscale plugin (`cockpit-tailscale`) and replaces it, and it takes over Settings' Firewall page and its standard web ports redirect.
+A [Cockpit](https://cockpit-project.org/) page for a server's network: what it is connected to and how much it uses, the firewall, port forwarding, proxies that publish services by name or port, and [Tailscale](https://tailscale.com/). It uses the same layout as Settings, Storage Console, Cloud Sync and Media Manager, and appears under **System** in Cockpit's menu as **Network**. It grew out of the Tailscale plugin (`cockpit-tailscale`) and replaces it, and it takes over Settings' Firewall page and its standard web ports redirect.
 
 ## Pages
 
 ### Status
 
-The host name, default gateway, name servers, IP forwarding and, after **Run checks**, the public address. **Interfaces** lists each network interface with its addresses, state, speed, live traffic in and out (measured every 2 seconds while Network Console is open), a graph with its peak over the last 1, 2, 5, 10 or 30 minutes (chosen in the column's dropdown and remembered; history builds up while Network Console is open on any page), and the totals since start. Loopback and link-local addresses are hidden unless asked for. **Connectivity checks** pings the gateway and 1.1.1.1, looks up a name, and makes an HTTPS request to one.one.one.one (Cloudflare), which also gives the server's public address; nothing is sent until you run them. Interfaces themselves are configured in Cockpit's own Networking page.
+The host name, default gateway, name servers, IP forwarding and, after **Run checks**, the public address. **Interfaces** lists each network interface with its addresses, state, speed, live traffic in and out (measured every 2 seconds while Network is open), a graph with its peak over the last 1, 2, 5, 10 or 30 minutes (chosen in the column's dropdown and remembered; history builds up while Network is open on any page), and the totals since start. Loopback and link-local addresses are hidden unless asked for. **Connectivity checks** pings the gateway and 1.1.1.1, looks up a name, and makes an HTTPS request to one.one.one.one (Cloudflare), which also gives the server's public address; nothing is sent until you run them. Interfaces themselves are configured in Cockpit's own Networking page.
 
 ### Usage
 
@@ -22,7 +22,7 @@ The host name, default gateway, name servers, IP forwarding and, after **Run che
 - **Lockout protection**: turning the firewall on offers to add rules that keep Cockpit's port and SSH reachable, and any change that would leave no inbound rule allowing Cockpit's port asks for confirmation first.
 - **Export** downloads the rules and default settings as JSON. **Import** reads such a file from any server, or Azure NSG rules (`az network nsg rule list -o json`, an NSG's JSON or an ARM template), shows a preview, and adds to or replaces the rules. Azure's `Internet` and `*` become Any, `VirtualNetwork` becomes the local network tag, and rules ufw can't express (ICMP, Azure-only service tags, application security groups) are listed and left out.
 - **Open ports on this server** lists the programs accepting connections and whether the firewall lets them in, with **Add inbound rule** for each. **Recently blocked** shows the last blocked connections from the kernel log. **Settings** sets the default inbound, outbound and routed policies and the logging level. Docker publishes container ports around ufw, so its rules don't cover them.
-- Every change is recorded in Settings' **Logs**. Removing Network Console leaves ufw and its rules as they are.
+- Every change is recorded in Settings' **Logs**. Removing Network leaves ufw and its rules as they are.
 
 ### Port forwarding
 
@@ -31,7 +31,7 @@ Rules that send traffic arriving on a port somewhere else:
 - **Redirect** to another port on this server, such as 80 and 443 to Cockpit's 9090, so Cockpit works without `:9090`. A redirect also covers connections the server makes to itself.
 - **Forward** to another machine, such as port 2222 to a NAS's SSH. Forwarding turns on IP forwarding (`/etc/sysctl.d/60-cockpit-network-forwarding.conf`), masquerades the traffic so replies come back this way, and adds a routed ufw rule so the firewall lets it through. It doesn't open the incoming port: add an inbound security rule if the firewall blocks it.
 
-Each rule has TCP, UDP or both, an optional interface, and optional allowed sources (addresses or ranges). Rules can be edited, enabled, disabled and deleted. The page warns when a program already listens on the incoming port, and refuses Cockpit's own port and two rules for the same port. The rules are one nftables table (`inet cockpit_network`) loaded at start-up by `cockpit-network-forwarding.service`; they are kept in `/etc/cockpit-network/forwarding.json`. Settings' standard web ports redirect becomes two Redirect rules, Web-HTTP-to-Cockpit and Web-HTTPS-to-Cockpit, the first time Network Console is installed or opened.
+Each rule has TCP, UDP or both, an optional interface, and optional allowed sources (addresses or ranges). Rules can be edited, enabled, disabled and deleted. The page warns when a program already listens on the incoming port, and refuses Cockpit's own port and two rules for the same port. The rules are one nftables table (`inet cockpit_network`) loaded at start-up by `cockpit-network-forwarding.service`; they are kept in `/etc/cockpit-network/forwarding.json`. Settings' standard web ports redirect becomes two Redirect rules, Web-HTTP-to-Cockpit and Web-HTTPS-to-Cockpit, the first time Network is installed or opened.
 
 ### Proxy
 
@@ -59,7 +59,7 @@ Reading status needs no administrative access; connecting, logging in or out and
 
 ## How it works
 
-Network Console opens only with Cockpit's administrative access: in limited access it shows a lock screen and reads nothing. It is installed into your own account, so other accounts don't see it. Changes run a small root helper, `/usr/local/sbin/cockpit-network-runner`, through Cockpit's administrative access: it takes requests as JSON, checks every value (names, ports, addresses, paths) before using it, never runs a shell, and records each change in `/var/log/cockpit-network`, which Settings shows in its **Logs**. Tailscale is driven with the `tailscale` command directly (`status --json`, `debug prefs`, `up`, `down`, `login`, `logout`, `set`, `serve` and `funnel`). Tailscale itself isn't installed or updated here: install it with [Tailscale's instructions for Linux](https://tailscale.com/download/linux).
+Network opens only with Cockpit's administrative access: in limited access it shows a lock screen and reads nothing. It is installed into your own account, so other accounts don't see it. Changes run a small root helper, `/usr/local/sbin/cockpit-network-runner`, through Cockpit's administrative access: it takes requests as JSON, checks every value (names, ports, addresses, paths) before using it, never runs a shell, and records each change in `/var/log/cockpit-network`, which Settings shows in its **Logs**. Tailscale is driven with the `tailscale` command directly (`status --json`, `debug prefs`, `up`, `down`, `login`, `logout`, `set`, `serve` and `funnel`). Tailscale itself isn't installed or updated here: install it with [Tailscale's instructions for Linux](https://tailscale.com/download/linux).
 
 ## Install
 

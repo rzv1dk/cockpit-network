@@ -1,5 +1,5 @@
 #!/bin/sh
-# Install or update Network Console for Cockpit (Tailscale, firewall, status and usage,
+# Install or update Network for Cockpit (Tailscale, firewall, status and usage,
 # port forwarding and proxies) with the installer shared by every plugin in
 # this collection (cockpit-settings's install-all.sh), for one Cockpit account:
 #

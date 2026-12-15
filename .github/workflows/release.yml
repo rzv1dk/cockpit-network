@@ -82,4 +82,4 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           gh release create "$GITHUB_REF_NAME" build/*.tar.gz build/install.sh build/SHA256SUMS \
-            --title "Network Console $GITHUB_REF_NAME" --generate-notes
+            --title "Network $GITHUB_REF_NAME" --generate-notes

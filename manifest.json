@@ -3,7 +3,7 @@
     "requires": { "cockpit": "300" },
     "menu": {
         "index": {
-            "label": "Network Console",
+            "label": "Network",
             "order": 41,
             "keywords": [
                 { "matches": ["network", "firewall", "ufw", "port", "forwarding", "redirect", "proxy", "reverse proxy", "caddy", "socat",

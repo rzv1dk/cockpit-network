@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Browser test: every Network Console page in headless Chrome with the real scripts. The tailscale
+"""Browser test: every Network page in headless Chrome with the real scripts. The tailscale
 command and the root helper are answered with sample output; the commands the pages run are recorded
 and checked. Needs: pip install playwright, and Google Chrome."""
 import os
@@ -144,7 +144,7 @@ with tempfile.TemporaryDirectory() as folder:
         for n, (name, heading) in enumerate(PAGES.items()):
             page.goto(f"{base}?n={n}#/{name}")
             page.wait_for_selector(f"h1:has-text('{heading}')", timeout=10000)
-            assert page.locator(".topbar .brand:has-text('Network Console')").count() == 1
+            assert page.locator(".topbar .brand:has-text('Network')").count() == 1
             assert page.locator(f".topbar .brand:has-text('v{version}')").count() == 1
             assert (page.locator(".topbar .chip.state").count() == 1) == (name in ("tailscale", "devices", "tailscale-settings"))
             page.wait_for_timeout(300)
@@ -328,7 +328,7 @@ with tempfile.TemporaryDirectory() as folder:
         page.click("button:has-text('Save')")
         page.wait_for_function("window.ranCommands.some(c => c.argv.join(' ') === 'tailscale set --advertise-routes=192.0.2.0/24,10.0.0.0/8')", timeout=5000)
         # Auth key: logging in again with a key from the admin console; the key is cleared afterwards.
-        assert page.locator(".panel:has-text('About') >> text=Network Console 1.0.0").count() == 1
+        assert page.locator(".panel:has-text('About') >> text=Network 1.0.0").count() == 1
         page.fill("[data-fk=authkey]", "tskey-auth-kTEST123-abcdefghijklmnop")
         page.fill("[data-fk=authname]", "nas-2")
         page.click("button:has-text('Log in again with key')")
@@ -358,4 +358,4 @@ with tempfile.TemporaryDirectory() as folder:
         browser.close()
     server.shutdown()
     assert not errors, "\n".join(errors)
-print("All 8 Network Console pages drew without errors; live traffic, checks, usage, port forwarding, web/TCP/Tailscale proxies, firewall and the Tailscale pages work.")
+print("All 8 Network pages drew without errors; live traffic, checks, usage, port forwarding, web/TCP/Tailscale proxies, firewall and the Tailscale pages work.")

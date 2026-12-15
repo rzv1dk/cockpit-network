@@ -1,4 +1,4 @@
-/* Network Console – helpers shared by the Firewall, Status, Usage, Port forwarding and Proxy pages
+/* Network – helpers shared by the Firewall, Status, Usage, Port forwarding and Proxy pages
    (the same ones Settings uses, so the pages look and behave alike). */
 "use strict";
 

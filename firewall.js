@@ -1,4 +1,4 @@
-/* Network Console – the Firewall page: ufw managed like an Azure network security group.
+/* Network – the Firewall page: ufw managed like an Azure network security group.
    Moved here from Settings (where it was added in 0.4.0); the rules and their data carried over. */
 "use strict";
 
