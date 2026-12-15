@@ -1,12 +1,49 @@
-# Tailscale for Cockpit
+# Network Console for Cockpit
 
-A [Cockpit](https://cockpit-project.org/) page for [Tailscale](https://tailscale.com/) on a Linux server: see whether the server is connected, which devices are on your tailnet, and change how the server uses Tailscale, without the command line. It uses the same layout as Storage Console, Cloud Sync, System and Media Manager, and appears under **Tools** in Cockpit's menu.
+A [Cockpit](https://cockpit-project.org/) page for a server's network: what it is connected to and how much it uses, the firewall, port forwarding, proxies that publish services by name or port, and [Tailscale](https://tailscale.com/). It uses the same layout as Settings, Storage Console, Cloud Sync and Media Manager, and appears under **System** in Cockpit's menu as **Network Console**. It grew out of the Tailscale plugin (`cockpit-tailscale`) and replaces it, and it takes over Settings' Firewall page and its standard web ports redirect.
 
 ## Pages
 
-- **Overview** shows the connection (Connected, Disconnected, Needs login or Waiting for approval), this server's name, Tailscale addresses and MagicDNS name, how many devices are online, the exit node in use, and Tailscale's own health warnings. When the server is disconnected or not logged in, it offers **Connect** or **Log in**.
-- **Devices** lists every device this server can see on your tailnet: addresses (with copy buttons), operating system, online or last seen, whether the connection is direct or relayed and how much data has passed. A device that offers itself as an exit node can be chosen with **Use as exit node**.
-- **Settings**:
+### Status
+
+The host name, default gateway, name servers, IP forwarding and, after **Run checks**, the public address. **Interfaces** lists each network interface with its addresses, state, speed, live traffic in and out (every 2 seconds while the page is open), a graph of the last 2 minutes and the totals since start. Loopback and link-local addresses are hidden unless asked for. **Connectivity checks** pings the gateway and 1.1.1.1, looks up a name, and makes an HTTPS request to one.one.one.one (Cloudflare), which also gives the server's public address; nothing is sent until you run them. Interfaces themselves are configured in Cockpit's own Networking page.
+
+### Usage
+
+**Usage history** shows data in and out per interface over the last 24 hours, by day or by month, from [vnStat](https://humdi.net/vnstat/) (offered for install from Ubuntu's packages if missing; it keeps counting across restarts). **Connections** lists the programs talking to other machines right now, with whom and on which ports.
+
+### Firewall
+
+**Firewall** manages ufw (Ubuntu's Uncomplicated Firewall) the way an Azure network security group works. It offers to install ufw if it's missing, and warns if firewalld is also running.
+
+- **Inbound and outbound security rules**, each with a priority (100 to 4096; lower is checked first, and the first matching rule decides), a name, source (Any, IP addresses or CIDR ranges, or a service tag: Tailscale, private networks, or the server's local network), source ports, destination, destination ports (such as 443, 80,443 or 8000-8100), protocol (Any, TCP or UDP), action (Allow or Deny), an optional interface and a description. **Service** fills in common ports (SSH, HTTPS, Cockpit, Plex, Emby and more). Actions are Allow, Deny, Reject (refuse at once) and Limit (allow, but block an address after 6 connections in 30 seconds), and a rule can log new connections or all packets. Rules can be edited, deleted, and **enabled or disabled**: a disabled rule is kept but not applied.
+- **Default rules** are shown below them, as in Azure: loopback, replies to allowed connections, ICMP, and rule 65500, the default for everything else (DenyAllInBound and AllowAllOutBound unless changed under Settings).
+- Each security rule becomes one or more ufw rules labelled `nsg:NAME`, applied in priority order. ufw rules made elsewhere are kept and checked after them, and **Import as security rules** turns them into security rules keeping their action, logging and order (application profiles become their ports); routed (forwarding) rules stay as ufw rules and can be deleted there; the routed rules Port forwarding adds (labelled `cockpit-network:NAME`) are managed there and not listed. A change only redoes the ufw rules from the first one that differs, so edits are quick even with many rules, and if ufw refuses a rule, the previous rules are put back. The rules are kept in `/etc/cockpit-network/firewall.json` (moved from Settings' `/etc/cockpit-settings/firewall.json` the first time).
+- **Lockout protection**: turning the firewall on offers to add rules that keep Cockpit's port and SSH reachable, and any change that would leave no inbound rule allowing Cockpit's port asks for confirmation first.
+- **Export** downloads the rules and default settings as JSON. **Import** reads such a file from any server, or Azure NSG rules (`az network nsg rule list -o json`, an NSG's JSON or an ARM template), shows a preview, and adds to or replaces the rules. Azure's `Internet` and `*` become Any, `VirtualNetwork` becomes the local network tag, and rules ufw can't express (ICMP, Azure-only service tags, application security groups) are listed and left out.
+- **Open ports on this server** lists the programs accepting connections and whether the firewall lets them in, with **Add inbound rule** for each. **Recently blocked** shows the last blocked connections from the kernel log. **Settings** sets the default inbound, outbound and routed policies and the logging level. Docker publishes container ports around ufw, so its rules don't cover them.
+- Every change is recorded in Settings' **Logs**. Removing Network Console leaves ufw and its rules as they are.
+
+### Port forwarding
+
+Rules that send traffic arriving on a port somewhere else:
+
+- **Redirect** to another port on this server, such as 80 and 443 to Cockpit's 9090, so Cockpit works without `:9090`. A redirect also covers connections the server makes to itself.
+- **Forward** to another machine, such as port 2222 to a NAS's SSH. Forwarding turns on IP forwarding (`/etc/sysctl.d/60-cockpit-network-forwarding.conf`), masquerades the traffic so replies come back this way, and adds a routed ufw rule so the firewall lets it through. It doesn't open the incoming port: add an inbound security rule if the firewall blocks it.
+
+Each rule has TCP, UDP or both, an optional interface, and optional allowed sources (addresses or ranges). Rules can be edited, enabled, disabled and deleted. The page warns when a program already listens on the incoming port, and refuses Cockpit's own port and two rules for the same port. The rules are one nftables table (`inet cockpit_network`) loaded at start-up by `cockpit-network-forwarding.service`; they are kept in `/etc/cockpit-network/forwarding.json`. Settings' standard web ports redirect becomes two Redirect rules, Web-HTTP-to-Cockpit and Web-HTTPS-to-Cockpit, the first time Network Console is installed or opened.
+
+### Proxy
+
+- **Web reverse proxy (Caddy)**: put services behind a name and path, such as media.example.com or media.example.com/qb, with HTTPS from Let's Encrypt (automatic), Caddy's own certificate authority (internal) or none, and optionally accept a self-signed certificate from the service behind it. [Caddy](https://caddyserver.com/) is offered for install from Ubuntu's packages. The proxies are written to `/etc/caddy/cockpit-network.caddy`, imported from the Caddyfile; a configuration Caddy refuses is rolled back. The page warns when port forwarding takes the traffic Caddy needs.
+- **Tailscale Serve and Funnel**: share a local service on your tailnet with HTTPS on the server's Tailscale name, or on the internet with Funnel (ports 443, 8443 and 10000), or share a TCP port on your tailnet.
+- **TCP and UDP proxies**: relay a port to another address and port with socat, each its own service (`cockpit-network-proxy-NAME.service`, running as a temporary unprivileged user), optionally listening on one address only.
+
+### Tailscale
+
+- **Tailscale → Overview** shows the connection (Connected, Disconnected, Needs login or Waiting for approval), this server's name, Tailscale addresses and MagicDNS name, how many devices are online, the exit node in use, and Tailscale's own health warnings. When the server is disconnected or not logged in, it offers **Connect** or **Log in**.
+- **Tailscale → Devices** lists every device this server can see on your tailnet: addresses (with copy buttons), operating system, online or last seen, whether the connection is direct or relayed and how much data has passed. A device that offers itself as an exit node can be chosen with **Use as exit node**.
+- **Tailscale → Settings**:
   - **Connection**: Connect, Disconnect, Log in (opens Tailscale's login page in a new tab and updates when you've approved the server) and Log out.
   - **Options**: use routes from other devices, use Tailscale DNS, Tailscale SSH, offer this server as an exit node, and block incoming connections (shields up).
   - **Exit node**: choose a device to send this server's internet traffic through, and whether to keep reaching the local network meanwhile.
@@ -14,28 +51,30 @@ A [Cockpit](https://cockpit-project.org/) page for [Tailscale](https://tailscale
 
 Reading status needs no administrative access; connecting, logging in or out and changing options do. If you reach Cockpit over a Tailscale address, disconnecting or logging out ends that session.
 
+Reading status needs no administrative access; connecting, logging in or out and changing options do. If you reach Cockpit over a Tailscale address, disconnecting or logging out ends that session.
+
 ## How it works
 
-The page runs the `tailscale` command, never through a shell: `tailscale status --json` and `tailscale debug prefs` to read, and `tailscale up`, `down`, `login`, `logout` and `set` to change things. Every value it passes on (exit node, routes, device name) is checked first. Tailscale itself isn't installed or updated by this page: install it with [Tailscale's instructions for Linux](https://tailscale.com/download/linux), and it's updated with the server's packages.
+Reading the network status and usage needs no administrative access. Everything else runs a small root helper, `/usr/local/sbin/cockpit-network-runner`, through Cockpit's administrative access: it takes requests as JSON, checks every value (names, ports, addresses, paths) before using it, never runs a shell, and records each change in `/var/log/cockpit-network`, which Settings shows in its **Logs**. Tailscale is driven with the `tailscale` command directly (`status --json`, `debug prefs`, `up`, `down`, `login`, `logout`, `set`, `serve` and `funnel`). Tailscale itself isn't installed or updated here: install it with [Tailscale's instructions for Linux](https://tailscale.com/download/linux).
 
 ## Install
 
 The easiest way is **Settings → Plugins → Install** if you use [Settings](https://github.com/rzv1dk/cockpit-settings), which also updates and removes it. From the command line, for the account you sign in to Cockpit with:
 
 ```sh
-curl -fsSL https://github.com/rzv1dk/cockpit-tailscale/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/rzv1dk/cockpit-network/releases/latest/download/install.sh | sh
 ```
 
-It uses the installer shared by all five plugins, asks for `sudo`, and installs the page into your account's Cockpit folder (`~/.local/share/cockpit/tailscale`). Add `-s -- --remove` after `sh` to remove it again.
+It uses the installer shared by all the plugins, asks for `sudo`, installs the page into your account's Cockpit folder (`~/.local/share/cockpit/cockpit-network`) and the helper into `/usr/local/sbin`, replaces the old Tailscale page, and moves Settings' firewall rules and web ports redirect over. Add `-s -- --remove` after `sh` to remove it again: the firewall, port forwarding, proxies and Tailscale keep running as they are.
 
 ## Tests
 
-`node tests/tailscale.test.js` checks how Tailscale's output is read and that only checked values reach the `tailscale` command. `python3 tests/ui/ui.test.py` opens every page in headless Chrome against sample output and checks the commands each button runs (needs `pip install playwright` and Google Chrome). The release workflow runs both.
+`node tests/tailscale.test.js` checks how Tailscale's output is read and that only checked values reach the `tailscale` command, including Serve and Funnel. `python3 tests/runner.test.py` checks the helper's validation and the configuration it writes (nftables rules, the Caddyfile, socat services and ufw rules) without changing anything. `python3 tests/ui/ui.test.py` opens every page in headless Chrome against sample data and checks what each button sends (needs `pip install playwright` and Google Chrome; `UI_SHOTS=folder` saves screenshots). The release workflow runs all three.
 
 ## Releases
 
-Pushing a tag such as `v0.1.0` runs `.github/workflows/release.yml`: it checks syntax and that `VERSION`, `ts.js` and the tag agree, runs the tests, and publishes `cockpit-tailscale-vX.Y.Z.tar.gz`, `install.sh` and `SHA256SUMS`, signed with a GitHub artifact attestation (`gh attestation verify FILE --repo rzv1dk/cockpit-tailscale`).
+Pushing a tag such as `v1.0.0` runs `.github/workflows/release.yml`: it checks syntax and that `VERSION`, `ts.js`, the helper and the tag agree, runs the tests, and publishes `cockpit-network-vX.Y.Z.tar.gz`, `install.sh` and `SHA256SUMS`, signed with a GitHub artifact attestation (`gh attestation verify FILE --repo rzv1dk/cockpit-network`).
 
 ## License
 
-Apache License 2.0. Tailscale is a trademark of Tailscale Inc.; this project is not affiliated with Tailscale.
+Apache License 2.0. Tailscale is a trademark of Tailscale Inc.; this project is not affiliated with Tailscale. Caddy, vnStat and socat are their authors' projects, installed from Ubuntu's packages.

@@ -1,18 +1,19 @@
 #!/bin/sh
-# Install or update Tailscale for Cockpit with the installer shared by every plugin in
+# Install or update Network Console for Cockpit (Tailscale, firewall, status and usage,
+# port forwarding and proxies) with the installer shared by every plugin in
 # this collection (cockpit-settings's install-all.sh), for one Cockpit account:
 #
-#   curl -fsSL https://github.com/rzv1dk/cockpit-tailscale/releases/latest/download/install.sh | sh
+#   curl -fsSL https://github.com/rzv1dk/cockpit-network/releases/latest/download/install.sh | sh
 #
 # It asks for sudo. Options after "sh -s --": --user NAME (default: you), --remove.
 set -eu
-PLUGIN="tailscale"
+PLUGIN="network"
 user="${SUDO_USER:-$(id -un)}" mode="--only"
 while [ $# -gt 0 ]; do
     case "$1" in
         --user) [ $# -ge 2 ] || { echo "install.sh: --user needs a name" >&2; exit 1; }; user=$2; shift ;;
         --remove) mode="--remove" ;;
-        -h|--help) sed -n '2,8p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,9p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "install.sh: unknown option $1" >&2; exit 1 ;;
     esac
     shift

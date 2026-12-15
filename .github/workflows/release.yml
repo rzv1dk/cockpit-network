@@ -18,8 +18,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          node --check app.js
-          node --check ts.js
+          for f in ts.js net.js app.js common.js firewall.js network.js; do node --check "$f"; done
+          python3 -m py_compile cockpit-network-runner
+          pip install --quiet pyflakes && python3 -m pyflakes cockpit-network-runner
+          grep -Fx "VERSION = \"$(cat VERSION)\"" cockpit-network-runner
           sh -n install.sh
           shellcheck install.sh
           python3 -m json.tool manifest.json > /dev/null
@@ -30,6 +32,7 @@ jobs:
       - name: Simulated tests
         run: |
           node tests/tailscale.test.js
+          python3 tests/runner.test.py
       - name: Browser tests
         run: |
           pip install --quiet playwright
@@ -39,15 +42,16 @@ jobs:
         run: |
           set -euo pipefail
           version=$(cat VERSION)
-          mkdir -p build/stage/cockpit-tailscale
-          install -m 0644 app.js ts.js app.css index.html manifest.json README.md VERSION LICENSE build/stage/cockpit-tailscale/
-          tar -C build/stage --owner=0 --group=0 --numeric-owner -czf "build/cockpit-tailscale-v${version}.tar.gz" cockpit-tailscale
+          mkdir -p build/stage/cockpit-network
+          install -m 0644 ts.js net.js app.js common.js firewall.js network.js app.css index.html manifest.json README.md VERSION LICENSE build/stage/cockpit-network/
+          install -m 0755 cockpit-network-runner build/stage/cockpit-network/
+          tar -C build/stage --owner=0 --group=0 --numeric-owner -czf "build/cockpit-network-v${version}.tar.gz" cockpit-network
           install -m 0644 install.sh build/install.sh
-          (cd build && sha256sum "cockpit-tailscale-v${version}.tar.gz" install.sh > SHA256SUMS)
+          (cd build && sha256sum "cockpit-network-v${version}.tar.gz" install.sh > SHA256SUMS)
           (cd build && sha256sum -c SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
-          name: cockpit-tailscale-release
+          name: cockpit-network-release
           path: |
             build/*.tar.gz
             build/install.sh
@@ -63,7 +67,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: cockpit-tailscale-release
+          name: cockpit-network-release
           path: build
       - name: Sign release files (GitHub artifact attestation)
         uses: actions/attest-build-provenance@v4
@@ -78,4 +82,4 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           gh release create "$GITHUB_REF_NAME" build/*.tar.gz build/install.sh build/SHA256SUMS \
-            --title "Tailscale $GITHUB_REF_NAME" --generate-notes
+            --title "Network Console $GITHUB_REF_NAME" --generate-notes

@@ -1,12 +1,13 @@
 {
     "version": 0,
     "requires": { "cockpit": "300" },
-    "tools": {
+    "menu": {
         "index": {
-            "label": "Tailscale",
-            "order": 34,
+            "label": "Network Console",
+            "order": 41,
             "keywords": [
-                { "matches": ["tailscale", "vpn", "tailnet", "wireguard", "exit node", "magicdns", "mesh", "remote access"] }
+                { "matches": ["network", "firewall", "ufw", "port", "forwarding", "redirect", "proxy", "reverse proxy", "caddy", "socat",
+                              "nat", "traffic", "usage", "bandwidth", "vnstat", "tailscale", "vpn", "tailnet", "funnel", "serve", "interfaces"] }
             ]
         }
     }

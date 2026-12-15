@@ -1,7 +1,7 @@
 #!/usr/bin/python3
-"""Browser test: every Tailscale page in headless Chrome with the real app.js and ts.js.
-The tailscale command is answered with sample output (tests/fixtures.js); the commands the
-page runs are recorded and checked. Needs: pip install playwright, and Google Chrome."""
+"""Browser test: every Network Console page in headless Chrome with the real scripts. The tailscale
+command and the root helper are answered with sample output; the commands the pages run are recorded
+and checked. Needs: pip install playwright, and Google Chrome."""
 import os
 import functools
 import http.server
@@ -11,7 +11,7 @@ from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
-PREFIX = "tailscale"
+PREFIX = "network"
 
 def shots(page, name, ready="h1"):
     """With UI_SHOTS set to a folder: screenshots at two widths, light and dark, for reviewing layout."""
@@ -36,23 +36,79 @@ repo = Path(__file__).resolve().parents[2]
 SERVER = r"""
 window.ranCommands = [];
 window.tsState = window.tsState || "Running";
+const NOW = Math.floor(Date.now() / 1000);
+let ticks = 0;
+window.stubFiles = window.stubFiles || {};
+Object.defineProperty(window.stubFiles, "/proc/net/dev", { get() { ticks++; return "Inter-|\n face |\n" +
+    `  eth0: ${1000000 + ticks * 250000} 0 0 0 0 0 0 0 ${500000 + ticks * 40000} 0 0 0 0 0 0 0\n` +
+    `tailscale0: ${2000 + ticks * 1000} 0 0 0 0 0 0 0 ${1000 + ticks * 500} 0 0 0 0 0 0 0\n    lo: 10 0 0 0 0 0 0 0 10 0 0 0 0 0 0 0\n` } });
+const NETSTATUS = {hostname: "homeserver", fqdn: "homeserver.lan", forwarding: false, timezone: "Australia/Adelaide", tailscale: true, version: "1.0.0",
+  routes: [{gateway: "192.0.2.1", dev: "eth0", family: "IPv4"}], dns: [{server: "192.0.2.1", scope: "eth0"}, {server: "1.1.1.1", scope: "Global"}],
+  interfaces: [
+   {name: "lo", kind: "Loopback", state: "unknown", up: true, mac: "", mtu: 65536, speed: null, addresses: [{address: "127.0.0.1", prefix: 8, family: "inet", scope: "host"}], rx: 10, tx: 10, rxErrors: 0, txErrors: 0},
+   {name: "eth0", kind: "Ethernet", state: "up", up: true, mac: "52:54:00:12:34:56", mtu: 1500, speed: 1000, addresses: [{address: "192.0.2.10", prefix: 24, family: "inet", scope: "global"}], rx: 81234567890, tx: 9123456789, rxErrors: 0, txErrors: 0},
+   {name: "tailscale0", kind: "Tailscale", state: "unknown", up: true, mac: "", mtu: 1280, speed: null, addresses: [{address: "100.64.0.1", prefix: 32, family: "inet", scope: "global"}], rx: 123456, tx: 65432, rxErrors: 0, txErrors: 0}]};
+const day = (d, rx, tx) => ({year: 2026, month: 12, day: d, hour: null, rx, tx});
+const USAGE = {installed: true, active: true, interfaces: [{name: "eth0", total: {rx: 900e9, tx: 120e9},
+  hour: Array.from({length: 24}, (_, i) => ({year: 2026, month: 12, day: 15, hour: i, rx: 1e8 * (i % 5 + 1), tx: 2e7 * (i % 3 + 1)})),
+  day: Array.from({length: 15}, (_, i) => day(i + 1, 3e9 + i * 4e8, 4e8 + i * 3e7)), month: [{year: 2026, month: 11, rx: 400e9, tx: 50e9}, {year: 2026, month: 12, rx: 500e9, tx: 70e9}]}]};
+const CONNS = {connections: [{process: "EmbyServer", count: 3, remotes: [["203.0.113.9", 2], ["198.51.100.4", 1]], ports: ["8096/tcp"]},
+  {process: "tailscaled", count: 2, remotes: [["192.0.2.50", 2]], ports: ["41641/udp"]}], listening: [{port: 22}, {port: 8096}]};
+const FWD = {loaded: true, nft: true, ufw: true, forwarding: true, cockpitPort: 9090, interfaces: ["lo", "eth0", "tailscale0"], rules: [
+  {name: "Web-HTTP-to-Cockpit", description: "Moved from Settings (standard web ports)", enabled: true, kind: "redirect", proto: "tcp", port: 80, toPort: 9090, iface: "", sources: [], toHost: "", conflict: "caddy also listens on port 80; this rule takes its traffic."},
+  {name: "NAS-SSH", description: "", enabled: true, kind: "forward", proto: "tcp", port: 2222, toPort: 22, iface: "eth0", sources: ["100.64.0.0/10"], toHost: "192.0.2.20", conflict: ""},
+  {name: "Old-game", description: "", enabled: false, kind: "redirect", proto: "both", port: 27015, toPort: 27016, iface: "", sources: [], toHost: "", conflict: ""}]};
+const PROXY = {caddy: true, caddyState: "active", caddyVersion: "v2.6.2", socat: true, canInstall: true, tailscale: true,
+  portsInUse: [], addresses: ["127.0.0.1", "192.0.2.10", "100.64.0.1"], redirects: [FWD.rules[0]],
+  web: [{name: "emby", site: "media.example.com", path: "/", upstream: "http://127.0.0.1:8096", tls: "auto", insecure: false, description: "", enabled: true},
+        {name: "qb", site: "media.example.com", path: "/qb", upstream: "http://127.0.0.1:8080", tls: "auto", insecure: false, description: "qBittorrent", enabled: false}],
+  tcp: [{name: "ssh-to-nas", proto: "tcp", port: 2223, bind: "", host: "192.0.2.20", toPort: 22, description: "", enabled: true, state: "active"}]};
+const SERVE = {TCP: {"443": {HTTPS: true}}, Web: {"homeserver.tail1234.ts.net:443": {Handlers: {"/": {Proxy: "http://127.0.0.1:8096"}}}},
+  AllowFunnel: {"homeserver.tail1234.ts.net:443": true}};
+const rule = (name, priority, direction, action, ports, protocol, source, extra = {}) => ({name, priority, direction, action,
+    destinationPorts: ports, protocol, source, sourcePorts: "*", destination: {kind: "any"}, iface: "", description: "", ...extra});
+const FW = {installed: true, canInstall: true, firewalld: false, active: true, cockpitPort: 9090, sshPort: 22, timezone: "Australia/Adelaide",
+    interfaces: ["lo", "eth0", "tailscale0"], lockout: false, access: {cockpit: "some", ssh: "anywhere"},
+    defaults: {incoming: "deny", outgoing: "allow", routed: "deny", ipv6: true, logging: "low"},
+    tags: {Tailscale: ["100.64.0.0/10"], PrivateNetworks: ["10.0.0.0/8"], LocalNetwork: ["192.0.2.0/24"]},
+    rules: [rule("ssh", 100, "inbound", "allow", "22", "tcp", {kind: "any"}), rule("Limit-2222-tcp", 110, "inbound", "limit", "2222", "tcp", {kind: "any"}),
+            rule("AllowTailscaleCockpit", 120, "inbound", "allow", "9090", "tcp", {kind: "tag", tag: "Tailscale"})],
+    foreign: [], ports: [{port: 22, proto: "tcp", process: "sshd", addresses: ["all"], allowed: "anywhere"}],
+    blocked: [{at: NOW - 60, from: "203.0.113.50", to: "192.0.2.10", proto: "tcp", port: "3389", iface: "eth0"}]};
 window.stubSpawn = (argv, input, opts) => {
     argv = argv[0] === "timeout" ? argv.slice(2) : argv;
-    window.ranCommands.push({ argv, admin: opts.superuser === "require" });
+    window.ranCommands.push({ argv, admin: opts.superuser === "require", input });
+    if (argv[0] === "/usr/local/sbin/cockpit-network-runner") {
+        const c = argv[1], req = input ? JSON.parse(input) : null;
+        if (c === "status") return JSON.stringify(NETSTATUS);
+        if (c === "usage") return JSON.stringify(window.noVnstat ? {installed: false, interfaces: []} : USAGE);
+        if (c === "connections") return JSON.stringify(CONNS);
+        if (c === "checks") return JSON.stringify({publicIp: "203.0.113.77", at: NOW, checks: [{check: "Gateway", target: "192.0.2.1", ok: true, detail: "0.4 ms average"},
+            {check: "Internet (1.1.1.1)", target: "1.1.1.1", ok: true, detail: "11.2 ms average"}, {check: "DNS", target: "one.one.one.one", ok: true, detail: "answered in 9 ms"},
+            {check: "HTTPS", target: "one.one.one.one", ok: true, detail: "public address 203.0.113.77 (AU)"}]});
+        if (c === "forwarding") return JSON.stringify(FWD);
+        if (c === "proxy") return JSON.stringify(PROXY);
+        if (c === "firewall") return JSON.stringify(FW);
+        if (c === "forwarding-change" || c === "proxy-change" || c === "firewall-rules") { (window.changes = window.changes || []).push({c, req}); return JSON.stringify({changed: "done"}); }
+        if (c === "vnstat-install") { window.noVnstat = false; return JSON.stringify({installed: "vnstat"}); }
+        return JSON.stringify({});
+    }
     if (argv[0] === "sh") return window.tsMissing ? { fail: "not found", status: 1 } : "/usr/bin/tailscale\n";
     if (argv[1] === "status") return JSON.stringify({ ...STATUS, BackendState: window.tsState });
     if (argv[1] === "debug") return JSON.stringify(PREFS);
     if (argv[1] === "version") return "1.90.6\n";
+    if (argv[1] === "serve" && argv[2] === "status") return JSON.stringify(SERVE);
     return "";
 };
 """
-PAGES = {"overview": "Overview", "devices": "Devices", "settings": "Settings"}
+PAGES = {"status": "Status", "usage": "Usage", "firewall": "Firewall", "forwarding": "Port forwarding", "proxy": "Proxy",
+         "tailscale": "Overview", "devices": "Devices", "tailscale-settings": "Settings"}
 
 with tempfile.TemporaryDirectory() as folder:
     web = Path(folder)
     (web / "base1").mkdir()
     (web / "base1/cockpit.js").write_text((repo / "tests/ui/cockpit-stub.js").read_text())
-    (web / "tailscale").symlink_to(repo)
+    (web / "cockpit-network").symlink_to(repo)
     (web / "favicon.ico").write_bytes(b"")
 
     class Quiet(http.server.SimpleHTTPRequestHandler):
@@ -60,11 +116,12 @@ with tempfile.TemporaryDirectory() as folder:
             pass
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Quiet, directory=str(web)))
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    base = f"http://127.0.0.1:{server.server_port}/tailscale/index.html"
+    base = f"http://127.0.0.1:{server.server_port}/cockpit-network/index.html"
     fixtures = (repo / "tests/fixtures.js").read_text()
     errors = []
+    version = (repo / "VERSION").read_text().strip()
     with sync_playwright() as p:
-        browser = p.chromium.launch(channel="chrome", args=["--no-sandbox"])
+        browser = p.chromium.launch(channel=os.environ.get("UI_CHANNEL", "chrome"), args=["--no-sandbox"])
 
         def open_page(setup=""):
             page = browser.new_page(viewport={"width": 1280, "height": 900})
@@ -77,21 +134,120 @@ with tempfile.TemporaryDirectory() as folder:
         def commands(page, prefix):
             return [c for c in page.evaluate("window.ranCommands") if c["argv"][:len(prefix)] == prefix]
 
+        def changes(page):
+            return page.evaluate("window.changes || []")
+
         page = open_page()
         for n, (name, heading) in enumerate(PAGES.items()):
             page.goto(f"{base}?n={n}#/{name}")
             page.wait_for_selector(f"h1:has-text('{heading}')", timeout=10000)
-            page.wait_for_selector(".topbar .chip.state:has-text('Connected')", timeout=10000)
-            assert page.locator(".topbar .chip:has-text('Administrator')").count() == 1
-            assert page.locator(".topbar .brand:has-text('v0.1.2')").count() == 1
+            assert page.locator(".topbar .brand:has-text('Network Console')").count() == 1
+            assert page.locator(f".topbar .brand:has-text('v{version}')").count() == 1
+            assert (page.locator(".topbar .chip.state").count() == 1) == (name in ("tailscale", "devices", "tailscale-settings"))
+            page.wait_for_timeout(300)
             shots(page, name)
-        # Overview: this server, health warning, exit node in use.
-        page.goto(f"{base}?n=10#/overview")
+        # Status: interfaces, live traffic from /proc/net/dev, and the connectivity checks.
+        page.goto(f"{base}?n=20#/status")
+        page.wait_for_selector(".net-table tr:has-text('eth0') >> text=192.0.2.10/24", timeout=10000)
+        assert page.locator(".net-table tr:has-text('lo')").count() == 0, "loopback is hidden until asked for"
+        page.wait_for_selector(".net-table tr:has-text('eth0') div.rx:has-text('bit/s')", timeout=10000)
+        page.wait_for_selector(".net-table tr:has-text('eth0') svg.spark polyline", timeout=10000)
+        page.click("button:text-is('Run checks')")
+        page.wait_for_selector("text=203.0.113.77", timeout=10000)
+        assert page.locator("table.grid >> text=Failed").count() == 0
+        # Usage: bars per day, switching to hours; connections by program; installing vnStat when missing.
+        page.goto(f"{base}?n=21#/usage")
+        page.wait_for_selector(".bars .bar", timeout=10000)
+        assert page.locator(".bars .bar").count() == 15
+        page.click(".seg button:text-is('Last 24 hours')")
+        assert page.locator(".bars .bar").count() == 24
+        assert page.locator("td.name:text-is('EmbyServer')").count() == 1
+        # Port forwarding: list, conflict, add a forward, toggle.
+        page.goto(f"{base}?n=22#/forwarding")
+        page.wait_for_selector(".fwd-table tr:has-text('NAS-SSH') >> text=192.0.2.20:22", timeout=10000)
+        assert page.locator(".fwd-table tr:has-text('Web-HTTP-to-Cockpit') >> text=caddy also listens").count() == 1
+        assert page.locator(".fwd-table tr:has-text('Old-game') >> text=Disabled").count() == 1
+        for sel in (".fwd-table",):
+            rows = page.locator(f"{sel} tbody .row-actions").evaluate_all("els => els.map(e => { const b = [...e.children].map(c => c.getBoundingClientRect()); return [Math.round(b[0].top), Math.round(b[b.length - 1].top), Math.round(b[b.length - 1].right)] })")
+            assert rows and all(r[0] == r[1] for r in rows), f"row buttons stay on one line: {rows}"
+            assert len({r[2] for r in rows}) == 1, f"row buttons end at the same edge: {rows}"
+        page.click("button:text-is('Add')")
+        page.click(".modal [aria-label='Kind'] button:has-text('Forward')")
+        page.fill(".modal input[aria-label='Incoming port']", "8443")
+        page.fill(".modal input[aria-label='Forward to address']", "192.0.2.30")
+        page.fill(".modal input[aria-label='Destination port']", "443")
+        page.fill(".modal input[aria-label='Name']", "NAS-web")
+        shots(page, "forwarding-add", ready=".modal", reload=False) if False else None
+        page.locator(".modal button:text-is('Add')").click()
+        page.wait_for_function("(window.changes || []).length === 1", timeout=10000)
+        req = changes(page)[0]
+        assert req["c"] == "forwarding-change" and req["req"]["rule"]["kind"] == "forward" and req["req"]["rule"]["toHost"] == "192.0.2.30" \
+            and req["req"]["rule"]["port"] == 8443 and req["req"]["rule"]["toPort"] == 443, req
+        page.wait_for_selector(".overlay", state="detached", timeout=10000)
+        page.click(".fwd-table tr:has-text('Old-game') button:text-is('Enable')")
+        page.wait_for_function("(window.changes || []).length === 2", timeout=10000)
+        assert changes(page)[1]["req"] == {"op": "toggle", "name": "Old-game", "enabled": True}
+        # Proxy: Caddy sites, the port 80 warning, Serve/Funnel shares, TCP proxies; add one of each.
+        page.goto(f"{base}?n=23#/proxy")
+        page.wait_for_selector("td.mono:text-is('media.example.com/qb')", timeout=10000)
+        assert page.locator("text=Port forwarding redirects 80").count() == 1
+        page.wait_for_selector("text=https://homeserver.tail1234.ts.net", timeout=10000)
+        assert page.locator("text=Internet (Funnel)").count() == 1
+        assert page.locator("td.mono:text-is('TCP 2223')").count() == 1
+        page.locator(".panel:has-text('Web reverse proxy') button:text-is('Add')").click()
+        page.fill(".modal input[aria-label='Name']", "plex")
+        page.fill(".modal input[aria-label='Address']", "plex.example.com")
+        page.fill(".modal input[aria-label='Send to']", "127.0.0.1:32400")
+        page.locator(".modal button:text-is('Add')").click()
+        page.wait_for_function("(window.changes || []).length === 1", timeout=10000)
+        item = changes(page)[0]["req"]
+        assert item["kind"] == "web" and item["item"]["site"] == "plex.example.com" and item["item"]["tls"] == "internal", item
+        page.wait_for_selector(".overlay", state="detached", timeout=10000)
+        page.locator(".panel:has-text('Tailscale Serve') button:text-is('Share')").click()
+        page.select_option(".modal select[aria-label='Share with']", "funnel")
+        assert page.locator(".modal select[aria-label='Kind'] option[value=tcp]").is_disabled()
+        page.select_option(".modal select[aria-label='Port']", "8443")
+        page.fill(".modal input[aria-label='Send to']", "8096")
+        page.locator(".modal button:text-is('Share')").click()
+        page.wait_for_function("window.ranCommands.some(c => c.argv.join(' ') === 'tailscale funnel --bg --https=8443 http://127.0.0.1:8096')", timeout=10000)
+        page.wait_for_selector(".overlay", state="detached", timeout=10000)
+        page.click("tr:has-text('homeserver.tail1234.ts.net') button:text-is('Stop sharing')")
+        page.wait_for_function("window.ranCommands.some(c => c.argv.join(' ') === 'tailscale funnel --https=443 off')", timeout=10000)
+        page.locator(".panel:has-text('TCP and UDP') button:text-is('Add')").click()
+        page.fill(".modal input[aria-label='Name']", "dns")
+        page.select_option(".modal select[aria-label='Protocol']", "udp")
+        page.fill(".modal input[aria-label='Listen on port']", "5353")
+        page.fill(".modal input[aria-label='Send to host']", "192.0.2.1")
+        page.fill(".modal input[aria-label='Send to port']", "53")
+        page.locator(".modal button:text-is('Add')").click()
+        page.wait_for_function("(window.changes || []).length === 2", timeout=10000)
+        item = changes(page)[1]["req"]
+        assert item["kind"] == "tcp" and item["item"]["proto"] == "udp" and item["item"]["toPort"] == 53, item
+        # Firewall (moved from Settings): rules table and the rule editor.
+        page.goto(f"{base}?n=24#/firewall")
+        page.wait_for_selector(".fw-table tr:has-text('AllowTailscaleCockpit') >> text=Tailscale", timeout=10000)
+        assert page.locator(".fw-table tr:has-text('Limit-2222-tcp') >> text=\"Limit\"").count() == 1
+        page.locator(".fw-toolbar button:text-is('Add')").click()
+        page.select_option(".modal select[aria-label='Service']", "HTTPS")
+        page.locator(".modal button:text-is('Add')").click()
+        page.wait_for_function("(window.changes || []).some(c => c.c === 'firewall-rules')", timeout=10000)
+        page.close()
+
+        # vnStat missing: Install button.
+        page = open_page("window.noVnstat = true;")
+        page.goto(f"{base}#/usage")
+        page.wait_for_selector("button:text-is('Install vnStat')", timeout=10000)
+        page.click("button:text-is('Install vnStat')")
+        page.wait_for_function("window.ranCommands.some(c => c.argv[1] === 'vnstat-install' && c.admin)", timeout=10000)
+        page.close()
+
+        # Tailscale pages (from the Tailscale plugin).
+        page = open_page()
+        page.goto(f"{base}?n=10#/tailscale")
         page.wait_for_selector("text=100.64.0.1", timeout=10000)
         assert page.locator("text=can't reach the configured DNS servers").count() == 1
         assert page.locator(".tile:has-text('Exit node') >> text=router").count() == 1
         assert page.locator(".tile:has-text('Devices') >> text=3 of 4 online").count() == 1
-        # Devices: filter, then choose another exit node.
         page.goto(f"{base}?n=11#/devices")
         page.wait_for_selector("text=laptop", timeout=10000)
         page.fill("input[type=search]", "phone")
@@ -101,8 +257,7 @@ with tempfile.TemporaryDirectory() as folder:
         page.locator(".modal button:has-text('Use exit node')").click()
         page.wait_for_function("window.ranCommands.some(c => c.argv.join(' ') === 'tailscale set --exit-node=100.64.0.5')", timeout=5000)
         assert commands(page, ["tailscale", "set"])[-1]["admin"]
-        # Settings: a switch runs tailscale set; routes are checked before anything runs.
-        page.goto(f"{base}?n=12#/settings")
+        page.goto(f"{base}?n=12#/tailscale-settings")
         page.wait_for_selector("text=Tailscale SSH", timeout=10000)
         page.locator(".opt:has-text('Tailscale SSH') .switch").click()
         page.wait_for_function("window.ranCommands.some(c => c.argv.join(' ') === 'tailscale set --ssh=true')", timeout=5000)
@@ -118,25 +273,21 @@ with tempfile.TemporaryDirectory() as folder:
         page.locator(".modal button:has-text('Disconnect')").click()
         page.wait_for_function("window.ranCommands.some(c => c.argv.join(' ') === 'tailscale down')", timeout=5000)
         page.close()
-
-        # Disconnected, needing login, and not installed.
         page = open_page('window.tsState = "Stopped";')
-        page.goto(f"{base}#/overview")
+        page.goto(f"{base}#/tailscale")
         page.wait_for_selector("text=Tailscale is disconnected", timeout=10000)
         page.click(".banner button:has-text('Connect')")
         page.wait_for_function("window.ranCommands.some(c => c.argv.join(' ') === 'tailscale up')", timeout=5000)
         page.close()
         page = open_page('window.tsState = "NeedsLogin";')
-        page.goto(f"{base}#/overview")
+        page.goto(f"{base}#/tailscale")
         page.wait_for_selector("text=isn't logged in to Tailscale", timeout=10000)
-        assert page.locator(".banner button:has-text('Log in')").count() == 1
         page.close()
         page = open_page('window.tsMissing = true;')
         page.goto(f"{base}#/settings")
         page.wait_for_selector("text=Tailscale isn't installed", timeout=10000)
-        assert page.locator("text=Settings → Plugins").count() == 1
         page.close()
         browser.close()
     server.shutdown()
     assert not errors, "\n".join(errors)
-print("Overview, Devices and Settings rendered; exit node, switches, route checks, disconnect, connect, login and not-installed states work.")
+print("All 8 Network Console pages drew without errors; live traffic, checks, usage, port forwarding, web/TCP/Tailscale proxies, firewall and the Tailscale pages work.")

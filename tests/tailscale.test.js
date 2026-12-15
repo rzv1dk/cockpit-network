@@ -54,7 +54,7 @@ const plain = value => JSON.parse(JSON.stringify(value));  // values made in the
     assert.deepStrictEqual(Array.from(TS.setArgs({ hostname: "nas-2" })), ["tailscale", "set", "--hostname=nas-2"]);
     for (const [change, message] of [
         [{ acceptRoutes: "yes" }, /Invalid value/], [{ advertiseRoutes: "192.168.1.0/33" }, /not a network/],
-        [{ advertiseRoutes: "0.0.0.0/0" }, /Offer this server as an exit node/], [{ advertiseRoutes: "1.2.3.4/24;rm -rf /" }, /not a network/],
+        [{ advertiseRoutes: "0.0.0.0/0" }, /Offer this server as an exit node/], [{ advertiseRoutes: "192.0.2.4/24;rm -rf /" }, /not a network/],
         [{ hostname: "bad name" }, /letters, digits and hyphens/], [{ hostname: "-x" }, /letters/],
         [{ exitNode: "--login-server=https://evil" }, /Choose an exit node/], [{ unknown: 1 }, /Unknown setting/], [{}, /Nothing to change/],
     ]) assert.throws(() => TS.setArgs(change), message, JSON.stringify(change));
@@ -76,5 +76,34 @@ const plain = value => JSON.parse(JSON.stringify(value));  // values made in the
     }
     assert(calls.every(c => !["sh", "bash"].includes(c.argv[2]) || c.argv.join(" ") === "timeout 30 sh -c command -v tailscale"),
         "the only shell command is the fixed check for tailscale");
-    console.log("Status and prefs parsing, set arguments and validation, and command tests passed.");
+    // Tailscale Serve and Funnel: parsing the JSON status, and building arguments (never a shell).
+    const served = TS.parseServe({
+        TCP: { "443": { HTTPS: true }, "2222": { TCPForward: "127.0.0.1:22" } },
+        Web: { "host.example.ts.net:443": { Handlers: { "/": { Proxy: "http://127.0.0.1:8096" }, "/qb": { Proxy: "http://127.0.0.1:8080" } } },
+            "host.example.ts.net:8443": { Handlers: { "/": { Proxy: "http://127.0.0.1:3000" } } } },
+        AllowFunnel: { "host.example.ts.net:443": true },
+    }, "host.example.ts.net");
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(served.map(r => [r.kind, r.port, r.path, r.target, r.funnel, r.url]))), [
+        ["web", 443, "/", "http://127.0.0.1:8096", true, "https://host.example.ts.net"],
+        ["web", 443, "/qb", "http://127.0.0.1:8080", true, "https://host.example.ts.net/qb"],
+        ["tcp", 2222, "", "127.0.0.1:22", false, "host.example.ts.net:2222"],
+        ["web", 8443, "/", "http://127.0.0.1:3000", false, "https://host.example.ts.net:8443"]]);
+    assert.strictEqual(TS.parseServe({}, "x").length, 0);
+    assert.deepStrictEqual(Array.from(TS.serveArgs({ kind: "web", port: 443, path: "/", target: "8096" })), ["serve", "--bg", "--https=443", "http://127.0.0.1:8096"]);
+    assert.deepStrictEqual(Array.from(TS.serveArgs({ kind: "web", port: 8443, path: "/qb", target: "http://127.0.0.1:8080", funnel: true })),
+        ["funnel", "--bg", "--https=8443", "--set-path=/qb", "http://127.0.0.1:8080"]);
+    assert.deepStrictEqual(Array.from(TS.serveArgs({ kind: "tcp", port: 2222, target: "127.0.0.1:22" })), ["serve", "--bg", "--tcp=2222", "tcp://127.0.0.1:22"]);
+    for (const [entry, message] of [
+        [{ kind: "web", port: 444, target: "8096", funnel: true }, /Funnel only works/], [{ kind: "tcp", port: 22, target: "127.0.0.1:22", funnel: true }, /web \(HTTPS\)/],
+        [{ kind: "web", port: 0, target: "1" }, /Choose a port/], [{ kind: "web", port: 443, path: "x", target: "1" }, /starts with \//],
+        [{ kind: "web", port: 443, target: "file:///etc/passwd" }, /Send to/], [{ kind: "web", port: 443, target: "http://a b" }, /Send to/],
+        [{ kind: "tcp", port: 22, target: "--evil" }, /host:port/],
+    ]) assert.throws(() => TS.serveArgs(entry), message, JSON.stringify(entry));
+    reply = () => "";
+    await TS.serveRemove({ kind: "web", port: 443, path: "/qb", funnel: true });
+    assert.deepStrictEqual(Array.from(calls.at(-1).argv.slice(2)), ["tailscale", "funnel", "--https=443", "--set-path=/qb", "off"]);
+    assert.strictEqual(calls.at(-1).opts.superuser, "require");
+    await TS.serveRemove({ kind: "tcp", port: 2222 });
+    assert.deepStrictEqual(Array.from(calls.at(-1).argv.slice(2)), ["tailscale", "serve", "--tcp=2222", "off"]);
+    console.log("Status and prefs parsing, set arguments and validation, Serve/Funnel and command tests passed.");
 })().catch(e => { console.error(e); process.exit(1) });

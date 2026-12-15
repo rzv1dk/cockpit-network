@@ -24,6 +24,12 @@ function add(el, kids) {
 }
 
 const ICONS = {
+    network: '<path d="M12 3l8 3v6c0 4.5-3.4 8.2-8 9-4.6-.8-8-4.5-8-9V6z"/><path d="M8.5 12.5h7M12 9v7"/>',
+    pulse: '<path d="M3 12h4l2-6 4 12 2-6h6"/>',
+    chart: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
+    forward: '<path d="M4 7h11l-3-3M15 7l-3 3"/><path d="M20 17H9l3-3M9 17l3 3"/>',
+    proxy: '<rect x="3" y="9" width="5" height="6" rx="1"/><rect x="16" y="4" width="5" height="5" rx="1"/><rect x="16" y="15" width="5" height="5" rx="1"/><path d="M8 12h4M12 6.5v11M12 6.5h4M12 17.5h4"/>',
+    tailscale: '<circle cx="6" cy="6" r="1.6"/><circle cx="12" cy="6" r="1.6"/><circle cx="18" cy="6" r="1.6"/><circle cx="6" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="18" cy="12" r="1.6"/><circle cx="12" cy="18" r="1.6"/>',
     logo: '<circle cx="6" cy="6" r="1.6"/><circle cx="12" cy="6" r="1.6"/><circle cx="18" cy="6" r="1.6"/><circle cx="6" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="18" cy="12" r="1.6"/><circle cx="12" cy="18" r="1.6"/>',
     devices: '<rect x="3" y="4" width="13" height="10" rx="1.5"/><path d="M7 18h5M9.5 14v4"/><rect x="17" y="9" width="4" height="10" rx="1"/>',
     globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.7 3.8 5.7 3.8 9s-1.3 6.3-3.8 9c-2.5-2.7-3.8-5.7-3.8-9S9.5 5.7 12 3z"/>',
@@ -157,7 +163,10 @@ function confirmModal(title, message, label, action, extra) {
 /* ---------------- state ---------------- */
 
 const S = {
-    page: "overview", admin: null, installed: null,
+    page: "status", admin: null, installed: null,
+    net: null, usage: null, conns: null, fwd: null, proxy: null, serve: null, checks: null,
+    rates: {}, counters: null, showLoopback: false, usageIface: "", usagePeriod: "day",
+    fw: null, fwError: "", fwBusy: false, fwDirection: "inbound", fwSearch: "", fwWorking: false,
     status: null, prefs: null, err: {}, busy: {}, q: "",
     form: null, // { hostname, routes } while editing
     loginUrl: "",
@@ -200,10 +209,12 @@ function schedulePoll() {
 }
 
 const NAV = [
-    ["", [["overview", "Overview", "grid"]]],
-    ["Network", [["devices", "Devices", "devices"]]],
-    ["System", [["settings", "Settings", "gear"]]],
+    ["", [["status", "Status", "pulse"], ["usage", "Usage", "chart"]]],
+    ["Protect", [["firewall", "Firewall", "shield"]]],
+    ["Publish", [["forwarding", "Port forwarding", "forward"], ["proxy", "Proxy", "proxy"]]],
+    ["Tailscale", [["tailscale", "Overview", "tailscale"], ["devices", "Devices", "devices"], ["tailscale-settings", "Settings", "gear"]]],
 ];
+const TAILSCALE_PAGES = ["tailscale", "devices", "tailscale-settings"];
 
 function render() {
     const active = document.activeElement;
@@ -215,12 +226,12 @@ function render() {
     const counts = { devices: S.status?.peers.length };
     document.getElementById("app").replaceChildren(
         h("header", { class: "topbar" },
-            h("div", { class: "brand", title: `Tailscale ${TS.PLUGIN_VERSION}` }, h("span", { class: "logo" }, icon("logo")), "Tailscale",
+            h("div", { class: "brand", title: `Network Console ${TS.PLUGIN_VERSION}` }, h("span", { class: "logo" }, icon("network")), "Network Console",
                 h("span", { class: "sub" }, `v${TS.PLUGIN_VERSION}`)),
             h("span", { class: "spacer" }),
-            state ? h("span", { class: `chip state ${state[1]}` }, h("span", { class: "dot" }), state[0]) : null,
+            state && TAILSCALE_PAGES.includes(S.page) ? h("span", { class: `chip state ${state[1]}` }, h("span", { class: "dot" }), `Tailscale: ${state[0]}`) : null,
             adminChip,
-            iconBtn("refresh", "Reload", () => load())),
+            iconBtn("refresh", "Reload", () => { load(); loadPage() })),
         h("div", { class: "main" },
             h("nav", { class: "sidebar" }, NAV.map(([sec, items]) => [
                 sec ? h("div", { class: "sec" }, sec) : null,
@@ -229,7 +240,7 @@ function render() {
                     onclick: e => { e.preventDefault(); cockpit.location.go([id]) },
                 }, icon(ic), h("span", {}, label), counts[id] !== undefined ? h("span", { class: "count" }, counts[id]) : null)),
             ])),
-            h("main", { class: "content" }, (PAGES[S.page] || PAGES.overview)())));
+            h("main", { class: "content" }, (PAGES[S.page] || PAGES.status)())));
     if (fk) {
         const el = document.querySelector(`#app [data-fk="${fk}"]`);
         if (el) { el.focus(); if (pos !== undefined && pos !== null && el.setSelectionRange) el.setSelectionRange(pos, pos) }
@@ -323,7 +334,7 @@ function startLogin() {
 
 const PAGES = {};
 
-PAGES.overview = () => {
+PAGES.tailscale = () => {
     const [banners, ready] = gate();
     const head = pageHead("Overview", "This server's Tailscale connection and the devices on your tailnet.");
     if (!ready) return [head, banners];
@@ -336,10 +347,10 @@ PAGES.overview = () => {
     const go = page => () => cockpit.location.go([page]);
     return [head, banners,
         h("div", { class: "tiles" },
-            tile("power", kind === "ok" ? "c-green" : kind === "bad" ? "c-red" : "c-amber", "Status", label, st.tailnet || null, go("settings")),
+            tile("power", kind === "ok" ? "c-green" : kind === "bad" ? "c-red" : "c-amber", "Status", label, st.tailnet || null, go("tailscale-settings")),
             tile("server", "c-blue", "This server", me.name || "—", me.ipv4 || null),
             tile("devices", "c-violet", "Devices", `${online} of ${st.peers.length} online`, null, go("devices")),
-            tile("exit", "c-teal", "Exit node", exit ? exit.name : "None", exit ? exit.ipv4 : "Traffic goes out directly", go("settings"))),
+            tile("exit", "c-teal", "Exit node", exit ? exit.name : "None", exit ? exit.ipv4 : "Traffic goes out directly", go("tailscale-settings"))),
         h("div", { class: "panel" },
             h("div", { class: "panel-title" }, icon("server"), "This server"),
             h("div", { class: "panel-body" }, h("dl", { class: "facts" },
@@ -392,7 +403,7 @@ function useExitNode(peer) {
         "Use exit node", () => act("exit", () => TS.set({ exitNode: peer.ipv4 }), `Using ${peer.name} as the exit node`));
 }
 
-PAGES.settings = () => {
+PAGES["tailscale-settings"] = () => {
     const [banners, ready] = gate();
     const head = pageHead("Settings", "Connect this server to Tailscale and choose how it uses your tailnet.");
     if (!ready) return [head, banners, aboutPanel()];
@@ -492,10 +503,20 @@ function applyTheme() {
     document.documentElement.classList.toggle("dark", dark);
 }
 
+/* Each page loads its own data when opened. */
+function loadPage() {
+    if (!S.net) void loadNet();
+    if (S.page === "status") { void loadNet(); void sampleTraffic() }
+    if (S.page === "usage") void loadUsage();
+    if (S.page === "firewall" && S.admin === true) void loadFirewall();
+    if (S.page === "forwarding") void loadForwarding();
+    if (S.page === "proxy") void loadProxy();
+}
 function route() {
     const p = cockpit.location.path[0];
-    S.page = PAGES[p] ? p : "overview";
+    S.page = PAGES[p] ? p : { overview: "tailscale", settings: "tailscale-settings" }[p] || "status";
     render();
+    loadPage();
 }
 
 function watchSuperuser() {
@@ -504,7 +525,7 @@ function watchSuperuser() {
         const update = () => {
             const was = S.admin;
             S.admin = proxy.Current === "init" ? null : proxy.Current !== "none";
-            if (was !== S.admin) load();
+            if (was !== S.admin) { load(); loadPage() }
         };
         proxy.wait(update);
         proxy.addEventListener("changed", update);
