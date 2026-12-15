@@ -353,7 +353,8 @@ def firewall_status():
                         "LocalNetwork": local_networks()},
                   lockout=nsg_lockout(nsg, defaults, result["cockpitPort"]) and not port_allowed(
                       [r for r in rules if not r["comment"].startswith(NSG_TAG)], result["cockpitPort"], "tcp"),
-                  access={"cockpit": port_allowed(rules, result["cockpitPort"], "tcp"), "ssh": port_allowed(rules, ssh, "tcp")})
+                  access={"cockpit": port_allowed(rules, result["cockpitPort"], "tcp"), "ssh": port_allowed(rules, ssh, "tcp")},
+                  pending=rollback_pending(), options=firewall_options())
     return result
 
 
@@ -468,6 +469,10 @@ def firewall_settings(request):
             raise RuntimeError(f"LOCKOUT: No inbound rule allows Cockpit's port {status['cockpitPort']}, so this would cut off Cockpit.")
         ufw("default", value, chain)
         changes.append(f"default {value} {chain}")
+    confirm = request.get("confirmChanges")
+    if isinstance(confirm, bool) and confirm != firewall_options()["confirmChanges"]:
+        save_json(OPTIONS_FILE, {**read_json(OPTIONS_FILE, {}), "confirmChanges": confirm})
+        changes.append("confirm changes within 60 seconds: " + ("on" if confirm else "off"))
     logging = request.get("logging")
     if logging is not None and logging != status["defaults"]["logging"]:
         if logging not in UFW_LOGGING:
@@ -475,8 +480,115 @@ def firewall_settings(request):
         ufw("logging", logging)
         changes.append(f"logging {logging}")
     if changes:
-        log_change("settings changed", "\n".join(f"ufw {c}" for c in changes), "Firewall")
+        log_change("settings changed", "\n".join(c if c.startswith("confirm") else f"ufw {c}" for c in changes), "Firewall")
     return {"changed": changes}
+
+
+# ---------- Apply with rollback: a firewall change is undone after 60 seconds unless it is kept ----------
+ROLLBACK = STATE / "rollback"
+ROLLBACK_UNIT = "cockpit-network-rollback"
+ROLLBACK_SECONDS = 60
+UFW_DIR = Path("/etc/ufw")
+UFW_DEFAULTS = Path("/etc/default/ufw")
+OPTIONS_FILE = ETC / "firewall-options.json"
+
+
+def firewall_options():
+    options = read_json(OPTIONS_FILE, {})
+    return {"confirmChanges": options.get("confirmChanges", True) is not False}
+
+
+def rollback_pending():
+    """The firewall change waiting to be kept, if any: when it will be undone, and what it was."""
+    info = (read_json(ROLLBACK / "pending.json", {}) or None)
+    if not isinstance(info, dict) or not isinstance(info.get("expires"), (int, float)):
+        return None
+    return {"expires": int(info["expires"]), "seconds": max(0, int(info["expires"] - time.time())), "changes": info.get("changes", [])[-20:]}
+
+
+def rollback_begin(what):
+    """Before a firewall change: keep a copy of ufw's files and our rules (the first copy is kept if a change is already
+    waiting), and start, or restart, the 60-second countdown that puts them back."""
+    if not has_systemd() or not firewall_options()["confirmChanges"]:
+        return False
+    info = (read_json(ROLLBACK / "pending.json", {}) or None)
+    if not isinstance(info, dict):
+        if ROLLBACK.exists():
+            shutil.rmtree(ROLLBACK)
+        ROLLBACK.mkdir(parents=True, mode=0o700)
+        shutil.copytree(UFW_DIR, ROLLBACK / "ufw", symlinks=True)
+        if UFW_DEFAULTS.is_file():
+            shutil.copy2(UFW_DEFAULTS, ROLLBACK / "default-ufw")
+        if NSG_FILE.is_file():
+            shutil.copy2(NSG_FILE, ROLLBACK / "firewall.json")
+        info = {"active": ufw_active(), "changes": []}
+    info["changes"] = info.get("changes", []) + [what]
+    info["expires"] = int(time.time()) + ROLLBACK_SECONDS
+    write_json(ROLLBACK / "pending.json", info)
+    tool(["systemctl", "stop", f"{ROLLBACK_UNIT}.timer", f"{ROLLBACK_UNIT}.service"])
+    tool(["systemctl", "reset-failed", f"{ROLLBACK_UNIT}.timer", f"{ROLLBACK_UNIT}.service"])
+    done = tool(["systemd-run", f"--unit={ROLLBACK_UNIT}", f"--on-active={ROLLBACK_SECONDS}s", "--timer-property=AccuracySec=1s",
+                 f"--description=Cockpit Network: undo firewall changes that weren't kept", RUNNER, "firewall-revert", "timeout"])
+    if done.returncode:
+        raise RuntimeError("Couldn't start the 60-second safety countdown, so nothing was changed: " + (done.stderr or done.stdout).strip())
+    return True
+
+
+def rollback_end():
+    tool(["systemctl", "stop", f"{ROLLBACK_UNIT}.timer"])
+    tool(["systemctl", "reset-failed", f"{ROLLBACK_UNIT}.timer", f"{ROLLBACK_UNIT}.service"])
+    shutil.rmtree(ROLLBACK, ignore_errors=True)
+
+
+def with_rollback(name, change):
+    """Run a firewall change. When the firewall is on afterwards, it has to be kept within 60 seconds or it is undone,
+    so a change that cuts off this page puts itself back."""
+    started = False
+    if ufw_active() or name == "firewall-enable":
+        started = rollback_begin(name)
+    try:
+        result = change()
+    except Exception:
+        if started and len((rollback_pending() or {}).get("changes", [])) <= 1:
+            rollback_end()  # nothing was changed after all
+        raise
+    if started and not ufw_active():
+        rollback_end()  # the firewall is off: nothing can be cut off
+        started = False
+    if isinstance(result, dict) and started:
+        result["pending"] = rollback_pending()
+    return result
+
+
+def firewall_confirm():
+    pending = rollback_pending()
+    if not pending:
+        return {"kept": False}
+    rollback_end()
+    log_change("changes kept", "Kept within the 60 seconds: " + ", ".join(pending["changes"]), "Firewall")
+    return {"kept": True}
+
+
+def firewall_revert(why="asked"):
+    info = (read_json(ROLLBACK / "pending.json", {}) or None)
+    if not isinstance(info, dict) or not (ROLLBACK / "ufw").is_dir():
+        return {"reverted": False}
+    if why == "timeout" and time.time() < info.get("expires", 0) - 5:
+        return {"reverted": False}  # a later change restarted the countdown
+    shutil.copytree(ROLLBACK / "ufw", UFW_DIR, symlinks=True, dirs_exist_ok=True)
+    if (ROLLBACK / "default-ufw").is_file():
+        shutil.copy2(ROLLBACK / "default-ufw", UFW_DEFAULTS)
+    if (ROLLBACK / "firewall.json").is_file():
+        shutil.copy2(ROLLBACK / "firewall.json", NSG_FILE)
+    elif NSG_FILE.exists():
+        NSG_FILE.unlink()
+    out = ufw("--force", "enable") if info.get("active") else ufw("disable")
+    shutil.rmtree(ROLLBACK, ignore_errors=True)
+    if why != "timeout":
+        tool(["systemctl", "stop", f"{ROLLBACK_UNIT}.timer"])
+    log_change("changes undone" + (" (not kept within 60 seconds)" if why == "timeout" else ""),
+               "Undone: " + ", ".join(info.get("changes", [])) + "\n" + out.strip(), "Firewall")
+    return {"reverted": True}
 
 
 def firewall_install():
@@ -1747,14 +1859,19 @@ def main(args):
         "vnstat-install": lambda: (apt_install("vnstat", "Network"), tool(["systemctl", "enable", "--now", "vnstat.service"]))[0],
         "firewall": firewall_status, "firewall-disable": firewall_disable, "firewall-install": firewall_install,
         "forwarding": fwd_status, "proxy": proxy_status, "migrate": migrate,
+        "firewall-confirm": firewall_confirm, "firewall-revert": firewall_revert,
         "caddy-install": lambda: apt_install("caddy", "Proxy"), "socat-install": lambda: apt_install("socat", "Proxy"),
     }
-    with_request = {"firewall-rules": nsg_change, "firewall-enable": firewall_enable, "firewall-settings": firewall_settings,
+    with_request = {"firewall-rules": lambda r: with_rollback("firewall-rules " + str(r.get("op", "")), lambda: nsg_change(r)),
+                    "firewall-enable": lambda r: with_rollback("firewall-enable", lambda: firewall_enable(r)),
+                    "firewall-settings": lambda r: with_rollback("firewall-settings", lambda: firewall_settings(r)),
                     "forwarding-change": fwd_change, "proxy-change": proxy_change, "tailscale-key": tailscale_key}
     if len(args) == 1 and args[0] in commands:
         return commands[args[0]]()
     if len(args) == 1 and args[0] in with_request:
         return with_request[args[0]](request)
+    if args == ["firewall-revert", "timeout"]:
+        return firewall_revert("timeout")
     if args == ["version"]:
         return {"version": VERSION}
     if args == ["about"]:

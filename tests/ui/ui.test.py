@@ -103,6 +103,8 @@ window.stubSpawn = (argv, input, opts) => {
             state: "/var/lib/cockpit-network", logs: "/var/log/cockpit-network", timezone: "Etc/UTC", systemd: true, notify: true});
         if (c === "proxy") return JSON.stringify(PROXY);
         if (c === "firewall") return JSON.stringify(FW);
+        if (c === "firewall-rules") FW.pending = {expires: NOW + 60, seconds: 60, changes: ["firewall-rules save"]};
+        if (c === "firewall-confirm" || c === "firewall-revert") { (window.changes = window.changes || []).push({c, req: {}}); delete FW.pending; return JSON.stringify({kept: true}); }
         if (c === "forwarding-change" || c === "proxy-change" || c === "firewall-rules" || c === "tailscale-key") { (window.changes = window.changes || []).push({c, req}); return JSON.stringify({changed: "done"}); }
         if (c === "vnstat-install") { window.noVnstat = false; return JSON.stringify({installed: "vnstat"}); }
         return JSON.stringify({});
@@ -128,6 +130,11 @@ with tempfile.TemporaryDirectory() as folder:
     class Quiet(http.server.SimpleHTTPRequestHandler):
         def log_message(self, *args):
             pass
+
+        def end_headers(self):
+            # Cockpit's policy: styles and scripts only from files, never added inline (eval is allowed only for the test's own checks).
+            self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-eval'; connect-src 'self' ws: wss:; form-action 'self'; base-uri 'self'; object-src 'none'; font-src 'self' data:; img-src 'self' data:")
+            super().end_headers()
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Quiet, directory=str(web)))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{server.server_port}/cockpit-network/index.html"
@@ -315,6 +322,16 @@ with tempfile.TemporaryDirectory() as folder:
         page.locator(".modal button:text-is('Add')").click()
         page.wait_for_function("(window.changes || []).some(c => c.c === 'firewall-rules')", timeout=10000)
         page.wait_for_selector(".overlay", state="detached", timeout=10000)
+        # Apply with rollback: the change counts down until it is kept.
+        page.wait_for_selector(".fw-pending >> text=Keep these firewall changes?", timeout=10000)
+        first = int(page.text_content(".fw-pending .fw-secs"))
+        page.wait_for_timeout(2200)
+        assert 55 <= int(page.text_content(".fw-pending .fw-secs")) < first, "the countdown ticks"
+        shots(page, "firewall-pending", ready=".fw-pending", reload=False)
+        page.click(".fw-pending button:text-is('Keep changes')")
+        page.wait_for_selector(".fw-pending", state="detached", timeout=10000)
+        assert any(c["c"] == "firewall-confirm" for c in changes(page))
+        assert page.is_checked("input[aria-label='Confirm changes']")
         # A ufw rule made elsewhere is edited as its command.
         page.click(".foreign tr:has-text('route allow in on wg0') button:text-is('Edit')")
         assert page.input_value(".modal textarea[aria-label='ufw rule']") == "route allow in on wg0 out on eth0"

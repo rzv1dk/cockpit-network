@@ -563,3 +563,6 @@ html.dark { --series-in: #338ced; --series-out: #e76624; }
 .log-toolbar input[type=search] { width: 220px; }
 .about-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px 24px; margin-bottom: 8px; }
 .about-row .mono { word-break: break-all; }
+.fw-pending { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.fw-pending-text { flex: 1 1 320px; }
+.fw-pending .fw-secs { font-variant-numeric: tabular-nums; font-weight: 600; }

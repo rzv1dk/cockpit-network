@@ -6,7 +6,7 @@
 async function loadFirewall() {
     if (state.fwBusy) return;
     state.fwBusy = true; render();
-    try { state.fw = await NET.firewall(); state.fwError = "" }
+    try { state.fw = await NET.firewall(); state.fwError = ""; state.fwLoadedAt = Date.now(); fwCountdown() }
     catch (e) { state.fwError = e.message }
     finally { state.fwBusy = false; render() }
 }
@@ -25,6 +25,31 @@ async function fwDo(call, done) {
         await loadFirewall();
     } catch (e) { toast(e.message, true) }
     finally { state.fwWorking = false; render() }
+}
+/* Apply with rollback: while a change waits to be kept, count down and offer Keep or Undo; at zero the server undoes it. */
+function fwSecondsLeft() {
+    const p = state.fw?.pending;
+    return p ? Math.max(0, p.seconds - Math.floor((Date.now() - (state.fwLoadedAt || Date.now())) / 1000)) : 0;
+}
+function fwCountdown() {
+    clearInterval(state.fwTimer);
+    if (!state.fw?.pending) return;
+    state.fwTimer = setInterval(() => {
+        if (!fwSecondsLeft()) { clearInterval(state.fwTimer); setTimeout(() => void loadFirewall(), 3000) }
+        const n = document.querySelector(".fw-pending .fw-secs");
+        if (n) n.textContent = String(fwSecondsLeft()); else render();
+    }, 1000);
+}
+function fwPendingBanner(fw) {
+    if (!fw.pending) return null;
+    const left = fwSecondsLeft();
+    return h("div", { class: "note warn fw-pending", role: "alert" },
+        h("div", { class: "fw-pending-text" }, h("strong", {}, "Keep these firewall changes?"), " ",
+            left ? ["They'll be undone in ", h("span", { class: "fw-secs" }, String(left)), " seconds unless you keep them, so a change that cuts off this page puts itself back."]
+                : "The time ran out, so the changes are being undone."),
+        h("div", { class: "row-actions" },
+            button("Undo now", () => void fwDo(() => NET.firewallRevert(), "Undid the firewall changes."), { disabled: state.fwWorking || !left }),
+            button("Keep changes", () => void fwDo(() => NET.firewallConfirm(), "Kept the firewall changes."), { kind: "primary", disabled: state.fwWorking || !left })));
 }
 const SERVICES = [["Custom", "", "any"], ["SSH", "22", "tcp"], ["HTTP", "80", "tcp"], ["HTTPS", "443", "tcp"], ["Cockpit", "9090", "tcp"],
     ["DNS", "53", "any"], ["RDP", "3389", "tcp"], ["SMB", "445", "tcp"], ["NFS", "2049", "tcp"], ["MySQL", "3306", "tcp"],
@@ -115,6 +140,7 @@ function firewallPage() {
     return [
         title("Firewall", "Inbound and outbound security rules for this server, checked in priority order like an Azure network security group, and applied with ufw."),
         state.fwError ? note("bad", state.fwError) : null,
+        fwPendingBanner(fw),
         fw.firewalld ? note("warn", "firewalld is also running. Two firewalls give confusing results: turn one off.") : null,
         fw.active && fw.lockout ? note("bad", `No inbound rule allows Cockpit's port ${fw.cockpitPort}. New connections to Cockpit are blocked; add a rule.`) : null,
         panel("Overview",
@@ -190,15 +216,18 @@ function fwSettingsPanel(fw) {
     const outgoing = choose("Default outbound", fw.defaults.outgoing, [["allow", "Allow (recommended)"], ["deny", "Deny"], ["reject", "Reject"]]);
     const routed = choose("Default routed", fw.defaults.routed, [["deny", "Deny"], ["reject", "Reject"], ["allow", "Allow (for routers and VPN exit nodes)"]]);
     const logging = choose("Logging", fw.defaults.logging, [["off", "Off"], ["low", "Low (blocked connections)"], ["medium", "Medium"], ["high", "High"], ["full", "Full"]]);
+    const confirm = h("label", { class: "check" }, h("input", { type: "checkbox", "aria-label": "Confirm changes", checked: fw.options?.confirmChanges !== false }),
+        " Undo changes after 60 seconds unless I keep them");
     const row = (label, control, help) => h("div", { class: "frow" }, h("label", { class: "lbl" }, label), h("div", { class: "ctl" }, control, help ? h("span", { class: "help" }, help) : null));
     return panel("Settings",
         h("div", { class: "form" },
             row("Default inbound", incoming, "Rule 65500: what happens to incoming connections no rule matches."),
             row("Default outbound", outgoing, "Rule 65500 for outbound."),
             row("Routed traffic", routed, "Traffic this server forwards between networks."),
-            row("Logging", logging, "Logged connections show under Recently blocked.")),
+            row("Logging", logging, "Logged connections show under Recently blocked."),
+            row("Safety", confirm, "While the firewall is on, each change has to be kept within 60 seconds, or it is put back. If a change cuts off this page, wait a minute and it undoes itself.")),
         h("div", { class: "toolbar" }, button("Save", () => void fwDo(extra => NET.firewallSettings({ incoming: incoming.value, outgoing: outgoing.value,
-            routed: routed.value, logging: logging.value, ...extra }), r => r.changed.length ? "Saved the firewall settings." : "Nothing changed."),
+            routed: routed.value, logging: logging.value, confirmChanges: confirm.querySelector("input").checked, ...extra }), r => r.changed.length ? "Saved the firewall settings." : "Nothing changed."),
             { kind: "primary", disabled: state.fwWorking })));
 }
 /* Export: the security rules and default settings as a JSON file. */

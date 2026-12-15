@@ -51,6 +51,8 @@ const NET = (() => {
         firewallSettings: request => send("firewall-settings", request),
         firewallDisable: () => call(["firewall-disable"]),
         firewallInstall: () => call(["firewall-install"]),
+        firewallConfirm: () => call(["firewall-confirm"]),
+        firewallRevert: () => call(["firewall-revert"]),
         forwarding: () => call(["forwarding"]),
         forwardingChange: request => send("forwarding-change", request),
         proxy: () => call(["proxy"]),
