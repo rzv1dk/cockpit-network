@@ -44,7 +44,7 @@ window.stubFiles = window.stubFiles || {};
 Object.defineProperty(window.stubFiles, "/proc/net/dev", { get() { ticks++; return "Inter-|\n face |\n" +
     `  eth0: ${1000000 + ticks * 250000} 0 0 0 0 0 0 0 ${500000 + ticks * 40000} 0 0 0 0 0 0 0\n` +
     `tailscale0: ${2000 + ticks * 1000} 0 0 0 0 0 0 0 ${1000 + ticks * 500} 0 0 0 0 0 0 0\n    lo: 10 0 0 0 0 0 0 0 10 0 0 0 0 0 0 0\n` } });
-const NETSTATUS = {hostname: "homeserver", fqdn: "homeserver.lan", forwarding: false, timezone: "Australia/Adelaide", tailscale: true, version: "1.1.0",
+const NETSTATUS = {hostname: "homeserver", fqdn: "homeserver.lan", forwarding: false, timezone: "Australia/Adelaide", tailscale: true, version: "1.1.1",
   routes: [{gateway: "192.0.2.1", dev: "eth0", family: "IPv4"}], dns: [{server: "192.0.2.1", scope: "eth0"}, {server: "1.1.1.1", scope: "Global"}],
   interfaces: [
    {name: "lo", kind: "Loopback", state: "unknown", up: true, mac: "", mtu: 65536, speed: null, addresses: [{address: "127.0.0.1", prefix: 8, family: "inet", scope: "host"}], rx: 10, tx: 10, rxErrors: 0, txErrors: 0},
@@ -124,7 +124,9 @@ with tempfile.TemporaryDirectory() as folder:
     errors = []
     version = (repo / "VERSION").read_text().strip()
     with sync_playwright() as p:
-        browser = p.chromium.launch(channel=os.environ.get("UI_CHANNEL", "chrome"), args=["--no-sandbox"])
+        # UI_BROWSER=webkit runs the same checks in Safari's engine.
+        browser = p.webkit.launch() if os.environ.get("UI_BROWSER") == "webkit" else \
+            p.chromium.launch(channel=os.environ.get("UI_CHANNEL", "chrome"), args=["--no-sandbox"])
 
         def open_page(setup=""):
             page = browser.new_page(viewport={"width": 1280, "height": 900})
@@ -174,6 +176,10 @@ with tempfile.TemporaryDirectory() as folder:
         page.goto(f"{base}?n=21#/usage")
         page.wait_for_selector(".uchart .uslot", timeout=10000)
         assert page.locator(".uchart .uslot").count() == 15 and page.locator(".uslot.current").count() == 1
+        # The bars, gridlines and axis labels are drawn at their heights (the tallest bar near the top of the plot).
+        tallest = page.evaluate("Math.max(...[...document.querySelectorAll('.ubar')].map(b => b.getBoundingClientRect().height))")
+        spread = page.evaluate("(() => { const t = [...document.querySelectorAll('.uaxis span')].map(s => s.getBoundingClientRect().top); return Math.max(...t) - Math.min(...t) })()")
+        assert tallest > 150 and spread > 150, (tallest, spread)
         assert page.locator(".ustat:has-text('Received (in)') >> text=66.4 GB").count() == 1, page.locator(".ustats").inner_text()
         assert page.locator(".ustat:has-text('Busiest day') >> text=9.7 GB").count() == 1
         ticks = page.locator(".uaxis span").all_inner_texts()
@@ -328,7 +334,7 @@ with tempfile.TemporaryDirectory() as folder:
         page.click("button:has-text('Save')")
         page.wait_for_function("window.ranCommands.some(c => c.argv.join(' ') === 'tailscale set --advertise-routes=192.0.2.0/24,10.0.0.0/8')", timeout=5000)
         # Auth key: logging in again with a key from the admin console; the key is cleared afterwards.
-        assert page.locator(".panel:has-text('About') >> text=Network 1.1.0").count() == 1
+        assert page.locator(".panel:has-text('About') >> text=Network 1.1.1").count() == 1
         page.fill("[data-fk=authkey]", "tskey-auth-kTEST123-abcdefghijklmnop")
         page.fill("[data-fk=authname]", "nas-2")
         page.click("button:has-text('Log in again with key')")

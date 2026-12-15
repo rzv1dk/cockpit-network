@@ -165,6 +165,7 @@ PAGES.status = () => {
 
 /* ---------- Usage ---------- */
 /* ---------- Usage history chart: In and Out side by side per period, on one byte axis ---------- */
+const USAGE_CHART_H = 220;  // the plot's height in pixels
 const USAGE_PERIODS = [["fiveminute", "6 hours"], ["hour", "24 hours"], ["day", "30 days"], ["month", "12 months"]];
 const USAGE_UNIT = { fiveminute: "5 minutes", hour: "hour", day: "day", month: "month" };
 function usageWhen(r, period, long) {
@@ -209,7 +210,8 @@ function usageChart(iface, period) {
             h("td", { class: "mono" }, fmtBytes(r.rx)), h("td", { class: "mono" }, fmtBytes(r.tx)), h("td", { class: "mono" }, fmtBytes(r.rx + r.tx))))))];
     const max = Math.max(...rows.map(r => Math.max(r.rx, r.tx)), 1);
     const ticks = usageTicks(max), top = ticks[ticks.length - 1];
-    const pct = v => `${(v / top * 100).toFixed(2)}%`;
+    // Pixel heights, not percentages: Safari ignores percentage heights inside stretched flex and grid boxes.
+    const px = v => `${(v / top * USAGE_CHART_H).toFixed(1)}px`;
     const every = Math.ceil(rows.length / (period === "fiveminute" ? 12 : 10));
     const tip = h("div", { class: "utip", role: "status", hidden: "" });
     const show = (slot, r, last) => {
@@ -228,15 +230,15 @@ function usageChart(iface, period) {
     return [stats,
         h("div", { class: "ulegend" }, h("span", { class: "ukey rx" }), "In (received)", h("span", { class: "ukey tx" }), "Out (sent)"),
         h("div", { class: "uchart", role: "img", "aria-label": `Data in and out per ${unit} on ${iface.name}. Show table lists every value.` },
-            h("div", { class: "uaxis" }, ticks.map(t => h("span", { style: `bottom:${pct(t)}` }, t ? fmtBytes(t).replace(".0 ", " ") : "0"))),
+            h("div", { class: "uaxis" }, ticks.map(t => h("span", { style: `bottom:${px(t)}` }, t ? fmtBytes(t).replace(".0 ", " ") : "0"))),
             h("div", { class: "uplot", onpointerleave: hide },
-                ticks.map(t => h("div", { class: `ugrid${t ? "" : " base"}`, style: `bottom:${pct(t)}` })),
+                ticks.map(t => h("div", { class: `ugrid${t ? "" : " base"}`, style: `bottom:${px(t)}` })),
                 rows.map((r, i) => {
                     const last = i === rows.length - 1;
                     return h("div", { class: `uslot${last ? " current" : ""}`, tabindex: "0",
                         "aria-label": `${usageWhen(r, period, true)}${last ? " (so far)" : ""}: in ${fmtBytes(r.rx)}, out ${fmtBytes(r.tx)}`,
                         onpointerenter: e => show(e.currentTarget, r, last), onfocus: e => show(e.currentTarget, r, last), onblur: hide },
-                        h("div", { class: "upair" }, h("span", { class: "ubar rx", style: `height:${pct(r.rx)}` }), h("span", { class: "ubar tx", style: `height:${pct(r.tx)}` })),
+                        h("div", { class: "upair" }, h("span", { class: "ubar rx", style: `height:${px(r.rx)}` }), h("span", { class: "ubar tx", style: `height:${px(r.tx)}` })),
                         h("div", { class: "ux" }, (rows.length - 1 - i) % every === 0 ? usageWhen(r, period, false) : ""));
                 }),
                 tip))];
