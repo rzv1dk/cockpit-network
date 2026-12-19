@@ -351,15 +351,14 @@ PAGES.tailscale = () => {
     const [label, kind] = stateOf();
     const online = st.peers.filter(p => p.online).length;
     const exit = st.peers.find(p => p.exitNode);
-    const tile = (ic, color, title, value, sub, onclick) => h(onclick ? "button" : "div", { class: "tile", type: onclick ? "button" : null, onclick },
-        h("span", { class: `tic ${color}` }, icon(ic)), h("span", {}, h("div", { class: "tt" }, title), h("div", { class: "ts" }, value), sub ? h("div", { class: "ts" }, sub) : null));
     const go = page => () => cockpit.location.go([page]);
     return [head, banners,
-        h("div", { class: "tiles" },
-            tile("power", kind === "ok" ? "c-green" : kind === "bad" ? "c-red" : "c-amber", "Status", label, st.tailnet || null, go("tailscale-settings")),
-            tile("server", "c-blue", "This server", me.name || "—", me.ipv4 || null),
-            tile("devices", "c-violet", "Devices", `${online} of ${st.peers.length} online`, null, go("devices")),
-            tile("exit", "c-teal", "Exit node", exit ? exit.name : "None", exit ? exit.ipv4 : "Traffic goes out directly", go("tailscale-settings"))),
+        /* The same status tiles as the Overview page. */
+        Kit.tiles([
+            { icon: icon("power"), color: kind === "ok" ? "green" : kind === "bad" ? "red" : "amber", label: "Status", value: label, sub: st.tailnet || "", onclick: go("tailscale-settings") },
+            { icon: icon("server"), color: "blue", label: "This server", value: me.name || "—", sub: me.ipv4 || "" },
+            { icon: icon("devices"), color: "violet", label: "Devices online", value: `${online} of ${st.peers.length}`, sub: "on your tailnet", onclick: go("devices") },
+            { icon: icon("exit"), color: "teal", label: "Exit node", value: exit ? exit.name : "None", sub: exit ? exit.ipv4 : "traffic goes out directly", onclick: go("tailscale-settings") }], "Status"),
         h("div", { class: "panel" },
             h("div", { class: "panel-title" }, icon("server"), "This server"),
             h("div", { class: "panel-body" }, h("dl", { class: "facts" },

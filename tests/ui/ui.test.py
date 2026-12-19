@@ -370,8 +370,8 @@ with tempfile.TemporaryDirectory() as folder:
         page.goto(f"{base}?n=10#/tailscale")
         page.wait_for_selector("text=100.64.0.1", timeout=10000)
         assert page.locator("text=can't reach the configured DNS servers").count() == 1
-        assert page.locator(".tile:has-text('Exit node') >> text=router").count() == 1
-        assert page.locator(".tile:has-text('Devices') >> text=3 of 4 online").count() == 1
+        assert page.locator(".ck-tile:has-text('Exit node') >> text=router").count() == 1
+        assert page.locator(".ck-tile:has-text('Devices online') >> text=3 of 4").count() == 1
         page.goto(f"{base}?n=11#/devices")
         page.wait_for_selector("text=laptop", timeout=10000)
         page.fill("input[type=search]", "phone")

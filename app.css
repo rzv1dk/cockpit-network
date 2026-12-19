@@ -102,3 +102,4 @@ html.dark { --series-in: #338ced; --series-out: #e76624; }
 .fw-pending { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .fw-pending-text { flex: 1 1 320px; }
 .fw-pending .fw-secs { font-variant-numeric: tabular-nums; font-weight: 600; }
+.fw-switch-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 12px 0 16px; }

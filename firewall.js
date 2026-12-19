@@ -143,18 +143,24 @@ function firewallPage() {
         fwPendingBanner(fw),
         fw.firewalld ? note("warn", "firewalld is also running. Two firewalls give confusing results: turn one off.") : null,
         fw.active && fw.lockout ? note("bad", `No inbound rule allows Cockpit's port ${fw.cockpitPort}. New connections to Cockpit are blocked; add a rule.`) : null,
-        panel("Overview",
-            h("div", { class: "fw-overview" },
-                h("div", {}, h("div", { class: "sub" }, "Status"), fw.active ? badge("On", "ok") : badge("Off", "warn")),
-                h("div", {}, h("div", { class: "sub" }, "Inbound rules"), `${count("inbound")}${offCount("inbound") ? ` (${offCount("inbound")} disabled)` : ""}`),
-                h("div", {}, h("div", { class: "sub" }, "Outbound rules"), `${count("outbound")}${offCount("outbound") ? ` (${offCount("outbound")} disabled)` : ""}`),
-                h("div", {}, h("div", { class: "sub" }, "Default inbound"), actionBadge(fw.defaults.incoming === "allow" ? "allow" : "deny")),
-                h("div", {}, h("div", { class: "sub" }, "Default outbound"), actionBadge(fw.defaults.outgoing === "allow" ? "allow" : "deny")),
-                h("div", {}, h("div", { class: "sub" }, "IPv6"), fw.defaults.ipv6 ? "On" : "Off"),
-                h("div", {}, h("div", { class: "sub" }, "Logging"), fw.defaults.logging[0].toUpperCase() + fw.defaults.logging.slice(1)),
-                h("div", { class: "fw-switch" }, fw.active ? button("Turn off", turnOff, { disabled: state.fwWorking })
-                    : button(state.fwWorking ? "Working…" : "Turn on", turnOn, { kind: "primary", disabled: state.fwWorking }))),
-            fw.active ? null : h("p", { class: "help" }, "The firewall is off: all traffic is allowed. You can set up rules first and turn it on when they're ready.")),
+        /* The same status tiles as the Overview page. */
+        Kit.tiles([
+            { icon: icon("shield"), color: fw.active ? "green" : "red", label: "Firewall", value: fw.active ? "On" : "Off",
+              sub: `Logging ${fw.defaults.logging}${fw.defaults.ipv6 ? " · IPv6 on" : " · IPv6 off"}` },
+            { icon: icon("download"), color: "blue", label: "Inbound rules", value: String(count("inbound")),
+              sub: `default ${fw.defaults.incoming === "allow" ? "Allow" : "Deny"}${offCount("inbound") ? ` · ${offCount("inbound")} disabled` : ""}`,
+              onclick: () => { state.fwDirection = "inbound"; render() } },
+            { icon: icon("upload"), color: "violet", label: "Outbound rules", value: String(count("outbound")),
+              sub: `default ${fw.defaults.outgoing === "allow" ? "Allow" : "Deny"}${offCount("outbound") ? ` · ${offCount("outbound")} disabled` : ""}`,
+              onclick: () => { state.fwDirection = "outbound"; render() } },
+            { icon: icon("globe"), color: "teal", label: "Open ports", value: String(fw.ports.length), sub: "listening" },
+            { icon: icon("warn"), color: fw.blocked.length ? "amber" : "slate", label: "Recently blocked", value: String(fw.blocked.length),
+              sub: fw.blocked.length ? `last from ${fw.blocked[0].from}` : fw.defaults.logging === "off" ? "logging is off" : "none logged" }], "Status"),
+        h("div", { class: "fw-switch-row" },
+            h("span", { class: "sub" }, fw.active ? "The firewall is on: rules below apply in priority order."
+                : "The firewall is off: all traffic is allowed. You can set up rules first and turn it on when they're ready."),
+            fw.active ? button("Turn off", turnOff, { disabled: state.fwWorking })
+                : button(state.fwWorking ? "Working…" : "Turn on", turnOn, { kind: "primary", disabled: state.fwWorking })),
         panel("Security rules",
             h("div", { class: "toolbar fw-toolbar" },
                 h("div", { class: "seg" }, [["inbound", "Inbound"], ["outbound", "Outbound"]].map(([d, l]) =>
