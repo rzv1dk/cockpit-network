@@ -10,6 +10,7 @@ import threading
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright
+VERSION = (Path(__file__).resolve().parents[2] / "VERSION").read_text().strip()
 
 PREFIX = "network"
 
@@ -393,7 +394,7 @@ with tempfile.TemporaryDirectory() as folder:
         page.click("button:has-text('Save')")
         page.wait_for_function("window.ranCommands.some(c => c.argv.join(' ') === 'tailscale set --advertise-routes=192.0.2.0/24,10.0.0.0/8')", timeout=5000)
         # Auth key: logging in again with a key from the admin console; the key is cleared afterwards.
-        assert page.locator(".panel:has-text('About') >> text=Network 1.6.0").count() == 1
+        assert page.locator(f".panel:has-text('About') >> text=Network {VERSION}").count() == 1
         page.fill("[data-fk=authkey]", "tskey-auth-kTEST123-abcdefghijklmnop")
         page.fill("[data-fk=authname]", "nas-2")
         page.click("button:has-text('Log in again with key')")
