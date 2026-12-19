@@ -1,6 +1,12 @@
 # Network for Cockpit
 
-A [Cockpit](https://cockpit-project.org/) page for a server's network: what it is connected to and how much it uses, the firewall, port forwarding, proxies that publish services by name or port, and [Tailscale](https://tailscale.com/). It uses the same layout as Settings, Storage Console, Cloud Sync and Media Manager, and appears under **System** in Cockpit's menu as **Network**. It grew out of the Tailscale plugin (`cockpit-tailscale`) and replaces it, and it takes over Settings' Firewall page and its standard web ports redirect.
+A [Cockpit](https://cockpit-project.org/) page for a server's network: what it is connected to and how much it uses, the firewall, port forwarding, proxies that publish services by name or port, and [Tailscale](https://tailscale.com/). It uses the same layout as the other plugins in the collection (Updates, Scheduled Tasks, Webhooks, Storage Console, Cloud Sync and Media Manager), and appears under **System** in Cockpit's menu as **Network**. It replaces the retired Tailscale plugin (`cockpit-tailscale`), and took over the Firewall page and the standard web ports redirect from Updates (then called Settings).
+
+## Shared with the other plugins
+
+- **Version and one-click update in the title bar.** Next to the version number, the title bar shows whether it is the newest on GitHub (the latest release, or the main branch when that is newer). When it isn't, **Update to vX.Y.Z** installs it, with the progress in a dialog, then **Reload to finish update**. The check is kept for an hour. One-click updates need [Updates](https://github.com/rzv1dk/cockpit-updates), which installs the collection's installer.
+- **Keep logs.** Every change is recorded, with who made it, in `/var/log/cockpit-network`. On the Logs page, choose how long records are kept (7 days to a year, or forever; 90 days unless changed): older ones are deleted automatically. **Clear logs** deletes them all now and keeps one record saying who cleared them.
+- **Export and import:** the firewall's rules, on the Firewall page.
 
 ## Pages
 

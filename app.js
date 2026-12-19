@@ -236,7 +236,7 @@ function render() {
     document.getElementById("app").replaceChildren(
         h("header", { class: "topbar" },
             h("div", { class: "brand", title: `Network ${TS.PLUGIN_VERSION}` }, h("span", { class: "logo" }, icon("network")), "Network",
-                h("span", { class: "sub" }, `v${TS.PLUGIN_VERSION}`)),
+                h("span", { class: "sub" }, `v${TS.PLUGIN_VERSION}`), typeof PluginUpdate === "undefined" || S.admin !== true ? null : PluginUpdate.badge({ name: "Network", repo: "rzv1dk/cockpit-network", installer: "network", version: TS.PLUGIN_VERSION, versionFile: "VERSION" })),
             h("span", { class: "spacer" }),
             state && TAILSCALE_PAGES.includes(S.page) ? h("span", { class: `chip state ${state[1]}` }, h("span", { class: "dot" }), `Tailscale: ${state[0]}`) : null,
             adminChip,

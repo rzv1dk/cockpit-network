@@ -44,7 +44,7 @@ window.stubFiles = window.stubFiles || {};
 Object.defineProperty(window.stubFiles, "/proc/net/dev", { get() { ticks++; return "Inter-|\n face |\n" +
     `  eth0: ${1000000 + ticks * 250000} 0 0 0 0 0 0 0 ${500000 + ticks * 40000} 0 0 0 0 0 0 0\n` +
     `tailscale0: ${2000 + ticks * 1000} 0 0 0 0 0 0 0 ${1000 + ticks * 500} 0 0 0 0 0 0 0\n    lo: 10 0 0 0 0 0 0 0 10 0 0 0 0 0 0 0\n` } });
-const NETSTATUS = {hostname: "homeserver", fqdn: "homeserver.lan", forwarding: false, timezone: "Etc/UTC", tailscale: true, version: "1.5.0",
+const NETSTATUS = {hostname: "homeserver", fqdn: "homeserver.lan", forwarding: false, timezone: "Etc/UTC", tailscale: true, version: "1.6.0",
   routes: [{gateway: "192.0.2.1", dev: "eth0", family: "IPv4"}], dns: [{server: "192.0.2.1", scope: "eth0"}, {server: "1.1.1.1", scope: "Global"}],
   interfaces: [
    {name: "lo", kind: "Loopback", state: "unknown", up: true, mac: "", mtu: 65536, speed: null, addresses: [{address: "127.0.0.1", prefix: 8, family: "inet", scope: "host"}], rx: 10, tx: 10, rxErrors: 0, txErrors: 0},
@@ -393,7 +393,7 @@ with tempfile.TemporaryDirectory() as folder:
         page.click("button:has-text('Save')")
         page.wait_for_function("window.ranCommands.some(c => c.argv.join(' ') === 'tailscale set --advertise-routes=192.0.2.0/24,10.0.0.0/8')", timeout=5000)
         # Auth key: logging in again with a key from the admin console; the key is cleared afterwards.
-        assert page.locator(".panel:has-text('About') >> text=Network 1.5.0").count() == 1
+        assert page.locator(".panel:has-text('About') >> text=Network 1.6.0").count() == 1
         page.fill("[data-fk=authkey]", "tskey-auth-kTEST123-abcdefghijklmnop")
         page.fill("[data-fk=authname]", "nas-2")
         page.click("button:has-text('Log in again with key')")

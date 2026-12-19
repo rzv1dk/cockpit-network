@@ -556,6 +556,7 @@ PAGES.logs = () => {
                 : h("p", { class: "empty" }, "Nothing in this time range."),
             data?.truncated || list.length > 500 ? h("p", { class: "help" }, "Showing the newest 500 entries. Choose a shorter time or search to narrow it.") : null),
         h("p", { class: "help" }, "Changes from every plugin, sign-ins and the whole system journal are together in Updates > Logs."),
+        h("div", { class: "panel" }, h("div", { class: "panel-title" }, "Keep logs"), h("div", { class: "panel-body" }, Kit.logControls({ name: "Network", helper: ["/usr/local/sbin/cockpit-network-runner"], onChange: () => void loadLogs() }))),
     ];
 };
 
