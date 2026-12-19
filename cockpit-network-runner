@@ -20,7 +20,7 @@ import urllib.parse
 import uuid
 from pathlib import Path
 
-VERSION = "1.7.1"
+VERSION = "1.7.2"
 RUNNER = "/usr/local/sbin/cockpit-network-runner"
 ETC = Path("/etc/cockpit-network")
 STATE = Path("/var/lib/cockpit-network")

@@ -69,10 +69,6 @@ Each rule has TCP, UDP or both, an optional interface, and optional allowed sour
 
 Reading status needs no administrative access; connecting, logging in or out and changing options do. If you reach Cockpit over a Tailscale address, disconnecting or logging out ends that session.
 
-- **Auth key** (on Tailscale → Options): log in, or log in again before the login expires or to move to another tailnet, with an auth key from the admin console (Settings → Keys), optionally with a device name. It shows when this server's login expires and warns two weeks before. The key is passed to `tailscale login` through a root-only temporary file that is deleted straight away; it never appears on a command line, in a log or in the change record. **About** shows the versions, this device, the tailnet and the login expiry.
-
-Reading status needs no administrative access; connecting, logging in or out and changing options do. If you reach Cockpit over a Tailscale address, disconnecting or logging out ends that session.
-
 ## How it works
 
 Network opens only with Cockpit's administrative access: in limited access it shows a lock screen and reads nothing. It is installed into your own account, so other accounts don't see it. Changes run a small root helper, `/usr/local/sbin/cockpit-network-runner`, through Cockpit's administrative access: it takes requests as JSON, checks every value (names, ports, addresses, paths) before using it, never runs a shell, and records each change in `/var/log/cockpit-network`, which Settings shows in its **Logs**. Tailscale is driven with the `tailscale` command directly (`status --json`, `debug prefs`, `up`, `down`, `login`, `logout`, `set`, `serve` and `funnel`). Tailscale itself isn't installed or updated here: install it with [Tailscale's instructions for Linux](https://tailscale.com/download/linux).
