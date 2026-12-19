@@ -1,4 +1,4 @@
-/* Network – the Overview (status), Usage, Port forwarding and Proxy pages. */
+/* Network – the Overview (status), Usage, Port forwarding and Reverse proxy pages. */
 "use strict";
 
 /* ---------- loading ---------- */
@@ -133,7 +133,7 @@ PAGES.status = () => {
             { icon: icon("shield"), color: !fw ? "slate" : !fw.installed ? "amber" : fw.active ? "green" : "red", label: "Firewall",
               value: !fw ? "…" : !fw.installed ? "Not installed" : fw.active ? "On" : "Off", sub: fw?.rules ? `${fw.rules.length} security rule${fw.rules.length === 1 ? "" : "s"}` : "", onclick: () => go("firewall") },
             { icon: icon("forward"), color: "teal", label: "Port forwarding", value: fwdOn === null ? "…" : String(fwdOn), sub: fwdOn === null ? "" : `rule${fwdOn === 1 ? "" : "s"} on`, onclick: () => go("forwarding") },
-            { icon: icon("proxy"), color: "violet", label: "Proxies", value: proxies === null ? "…" : String(proxies.filter(p => p.enabled !== false).length),
+            { icon: icon("proxy"), color: "violet", label: "Reverse proxies", value: proxies === null ? "…" : String(proxies.filter(p => p.enabled !== false).length),
               sub: proxies === null ? "" : `${(px.web || []).length} web · ${(px.tcp || []).length} TCP/UDP`, onclick: () => go("proxy") },
             { icon: icon("tailscale"), color: tsState === "Connected" ? "green" : tsState === "Not installed" ? "slate" : "amber", label: "Tailscale", value: tsState,
               sub: ts?.self?.ipv4 || "", onclick: () => go("tailscale") }], "Status"),
@@ -459,7 +459,7 @@ function serveEditor() {
 }
 PAGES.proxy = () => {
     const p = S.proxy;
-    const head = title("Proxy", "Put services behind a name or port: a web reverse proxy with HTTPS (Caddy), sharing with Tailscale Serve and Funnel, and plain TCP/UDP relays.", iconBtn("refresh", "Reload", () => loadProxy()));
+    const head = title("Reverse proxy", "Put services behind a name or port: web addresses with HTTPS (Caddy), sharing with Tailscale Serve and Funnel, and plain TCP/UDP relays.", iconBtn("refresh", "Reload", () => loadProxy()));
     if (S.admin !== true) return [head, note("info", "Turn on administrative access in Cockpit's top bar to manage proxies.")];
     if (!p) return [head, S.err.proxy ? note("bad", S.err.proxy) : loading()];
     const busy = Boolean(S.busy.proxy);

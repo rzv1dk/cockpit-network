@@ -118,7 +118,7 @@ window.stubSpawn = (argv, input, opts) => {
     return "";
 };
 """
-PAGES = {"status": "Overview", "usage": "Usage", "firewall": "Firewall", "forwarding": "Port forwarding", "proxy": "Proxy",
+PAGES = {"status": "Overview", "usage": "Usage", "firewall": "Firewall", "forwarding": "Port forwarding", "proxy": "Reverse proxy",
          "tailscale": "Connection", "devices": "Devices", "tailscale-settings": "Options", "logs": "Logs", "settings": "Settings"}
 
 with tempfile.TemporaryDirectory() as folder:

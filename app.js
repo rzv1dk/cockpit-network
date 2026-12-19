@@ -210,7 +210,7 @@ function schedulePoll() {
 const NAV = [
     ["", [["status", "Overview", "pulse"], ["usage", "Usage", "chart"]]],
     ["Protect", [["firewall", "Firewall", "shield"]]],
-    ["Publish", [["forwarding", "Port forwarding", "forward"], ["proxy", "Proxy", "proxy"]]],
+    ["Publish", [["forwarding", "Port forwarding", "forward"], ["proxy", "Reverse proxy", "proxy"]]],
     ["Tailscale", [["tailscale", "Connection", "tailscale"], ["devices", "Devices", "devices"], ["tailscale-settings", "Options", "gear"]]],
     ["System", [["logs", "Logs", "logs"], ["settings", "Settings", "gear"]]],
 ];

@@ -47,7 +47,7 @@ Rules that send traffic arriving on a port somewhere else:
 
 Each rule has TCP, UDP or both, an optional interface, and optional allowed sources (addresses or ranges). Rules can be edited, enabled, disabled and deleted. The page warns when a program already listens on the incoming port, and refuses Cockpit's own port and two rules for the same port. The rules are one nftables table (`inet cockpit_network`) loaded at start-up by `cockpit-network-forwarding.service`; they are kept in `/etc/cockpit-network/forwarding.json`. Settings' standard web ports redirect becomes two Redirect rules, Web-HTTP-to-Cockpit and Web-HTTPS-to-Cockpit, the first time Network is installed or opened.
 
-### Proxy
+### Reverse proxy
 
 - **Web reverse proxy (Caddy)**: put services behind a name and path, such as media.example.com or media.example.com/qb, with HTTPS from Let's Encrypt (automatic), Caddy's own certificate authority (internal) or none, and optionally accept a self-signed certificate from the service behind it. [Caddy](https://caddyserver.com/) is offered for install from Ubuntu's packages. The proxies are written to `/etc/caddy/cockpit-network.caddy`, imported from the Caddyfile; a configuration Caddy refuses is rolled back. The page warns when port forwarding takes the traffic Caddy needs.
 - **Tailscale Serve and Funnel**: share a local service on your tailnet with HTTPS on the server's Tailscale name, or on the internet with Funnel (ports 443, 8443 and 10000), or share a TCP port on your tailnet.
