@@ -74,6 +74,7 @@ const rule = (name, priority, direction, action, ports, protocol, source, extra 
 const FW = {installed: true, canInstall: true, firewalld: false, active: true, cockpitPort: 9090, sshPort: 22, timezone: "Etc/UTC",
     interfaces: ["lo", "eth0", "tailscale0"], lockout: false, access: {cockpit: "some", ssh: "anywhere"},
     defaults: {incoming: "deny", outgoing: "allow", routed: "deny", ipv6: true, logging: "low"},
+    counters: {available: true, since: Math.floor(Date.now() / 1000) - 3600, hits: {"inbound:ssh": {packets: 1234, bytes: 74040}, "inbound:Limit-2222-tcp": {packets: 7, bytes: 420}}},
     tags: {Tailscale: ["100.64.0.0/10"], PrivateNetworks: ["10.0.0.0/8"], LocalNetwork: ["192.0.2.0/24"]},
     rules: [rule("ssh", 100, "inbound", "allow", "22", "tcp", {kind: "any"}), rule("Limit-2222-tcp", 110, "inbound", "limit", "2222", "tcp", {kind: "any"}),
             rule("AllowTailscaleCockpit", 120, "inbound", "allow", "9090", "tcp", {kind: "tag", tag: "Tailscale"})],
@@ -105,6 +106,7 @@ window.stubSpawn = (argv, input, opts) => {
         if (c === "proxy") return JSON.stringify(PROXY);
         if (c === "firewall") return JSON.stringify(FW);
         if (c === "firewall-rules") FW.pending = {expires: NOW + 60, seconds: 60, changes: ["firewall-rules save"]};
+        if (c === "firewall-counters-reset") { window.countersReset = true; FW.counters = {available: true, since: Math.floor(Date.now() / 1000), hits: {"inbound:ssh": {packets: 0, bytes: 0}}}; return JSON.stringify(FW.counters); }
         if (c === "firewall-confirm" || c === "firewall-revert") { (window.changes = window.changes || []).push({c, req: {}}); delete FW.pending; return JSON.stringify({kept: true}); }
         if (c === "forwarding-change" || c === "proxy-change" || c === "firewall-rules" || c === "tailscale-key") { (window.changes = window.changes || []).push({c, req}); return JSON.stringify({changed: "done"}); }
         if (c === "vnstat-install") { window.noVnstat = false; return JSON.stringify({installed: "vnstat"}); }
@@ -318,6 +320,15 @@ with tempfile.TemporaryDirectory() as folder:
         page.goto(f"{base}?n=24#/firewall")
         page.wait_for_selector(".fw-table tr:has-text('AllowTailscaleCockpit') >> text=Tailscale", timeout=10000)
         assert page.locator(".fw-table tr:has-text('Limit-2222-tcp') >> text=\"Limit\"").count() == 1
+        # Match counts per rule (0 for a rule nothing has matched; none for ufw's built-in rules), and a reset.
+        assert page.locator(".fw-table tr:has-text('ssh') td.num").first.inner_text() == f"{1234:,}"
+        assert page.locator(".fw-table tr:has-text('AllowTailscaleCockpit') td.num").inner_text() == "0"
+        assert page.locator(".fw-table tr:has-text('DenyAllInBound') td.num").inner_text() == "—"
+        assert page.locator(".fw-counted >> text=Matches: new connections each rule decided since").count() == 1
+        page.locator(".fw-toolbar button:text-is('Reset counts')").click()
+        page.wait_for_function("window.countersReset === true", timeout=10000)
+        assert page.evaluate("window.confirmed.includes('Reset match counts')")
+        page.wait_for_function("document.querySelector(\".fw-table td.num\").textContent === '0'", timeout=10000)
         page.locator(".fw-toolbar button:text-is('Add')").click()
         page.select_option(".modal select[aria-label='Service']", "HTTPS")
         page.locator(".modal button:text-is('Add')").click()

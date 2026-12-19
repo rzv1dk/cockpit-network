@@ -20,7 +20,7 @@ import urllib.parse
 import uuid
 from pathlib import Path
 
-VERSION = "1.6.3"
+VERSION = "1.7.0"
 RUNNER = "/usr/local/sbin/cockpit-network-runner"
 ETC = Path("/etc/cockpit-network")
 STATE = Path("/var/lib/cockpit-network")
@@ -427,8 +427,101 @@ def firewall_status():
                   lockout=nsg_lockout(nsg, defaults, result["cockpitPort"]) and not port_allowed(
                       [r for r in rules if not r["comment"].startswith(NSG_TAG)], result["cockpitPort"], "tcp"),
                   access={"cockpit": port_allowed(rules, result["cockpitPort"], "tcp"), "ssh": port_allowed(rules, ssh, "tcp")},
-                  pending=rollback_pending(), options=firewall_options())
+                  pending=rollback_pending(), options=firewall_options(),
+                  counters=rule_counters() if active else {"available": False, "since": None, "hits": {}})
     return result
+
+
+# --- How many packets each security rule has matched ---
+# ufw loads /etc/ufw/user.rules (and user6.rules) into the kernel in order, so the n-th rule a file
+# adds to a chain is the n-th rule in that chain; iptables-save -c gives each one's counters.
+UFW_USER_FILES = (Path("/etc/ufw/user.rules"), Path("/etc/ufw/user6.rules"))
+COUNTER_CHAINS = {"ufw-user-input": "inbound", "ufw-user-output": "outbound"}
+VERDICTS = {"ACCEPT", "DROP", "REJECT", "ufw-user-limit", "ufw-user-limit-accept"}
+COUNTERS_FILE = STATE / "firewall-counters.json"
+
+
+def kernel_counters(save_tool):
+    """{chain: [(packets, bytes, rule), ...]} from iptables-save -c, in kernel order."""
+    if not shutil.which(save_tool):
+        return None
+    done = tool([save_tool, "-c", "-t", "filter"], timeout=20)
+    if done.returncode:
+        return None
+    chains = {}
+    for line in done.stdout.splitlines():
+        m = re.match(r"^\[(\d+):(\d+)\] -A (\S+) (.*)$", line)
+        if m:
+            chains.setdefault(m[3], []).append((int(m[1]), int(m[2]), m[4]))
+    return chains
+
+
+def user_rule_blocks(text):
+    """(chain, comment, rule) for every rule a ufw user file adds, with the comment of the tuple it belongs to."""
+    comment = ""
+    for line in text.splitlines():
+        if line.startswith("### tuple ###"):
+            m = re.search(r" comment=([0-9a-fA-F]+)\s*$", line)
+            try:
+                comment = bytes.fromhex(m[1]).decode("utf-8", "replace") if m else ""
+            except ValueError:
+                comment = ""
+        elif line.startswith("-A "):
+            chain, _, rule = line[3:].partition(" ")
+            yield chain, comment, rule
+        elif not line.strip() or line.startswith("### END"):
+            comment = ""
+
+
+def rule_counters():
+    """Packets and bytes each security rule has matched since counting started (boot, a firewall change or a reset)."""
+    hits, ok = {}, True
+    for path, save_tool in zip(UFW_USER_FILES, ("iptables-save", "ip6tables-save")):
+        try:
+            text = path.read_text()
+        except OSError:
+            continue
+        kernel = kernel_counters(save_tool)
+        if kernel is None:
+            ok = False
+            continue
+        seen = {}
+        for chain, comment, rule in user_rule_blocks(text):
+            n = seen[chain] = seen.get(chain, -1) + 1
+            if chain not in COUNTER_CHAINS or not comment.startswith(NSG_TAG):
+                continue
+            loaded = kernel.get(chain, [])
+            if n >= len(loaded):
+                ok = False  # the file and the kernel disagree (rules not loaded yet): don't guess
+                continue
+            packets, size, _ = loaded[n]
+            target = rule.rsplit(" -j ", 1)[-1].split()[0] if " -j " in rule else ""
+            if target not in VERDICTS:
+                continue
+            key = f"{COUNTER_CHAINS[chain]}:{comment[len(NSG_TAG):]}"
+            entry = hits.setdefault(key, {"packets": 0, "bytes": 0})
+            entry["packets"] += packets
+            entry["bytes"] += size
+        for chain in COUNTER_CHAINS:
+            if seen.get(chain, -1) + 1 != len(kernel.get(chain, [])):
+                ok = False
+    starts = [time.time() - float(Path("/proc/uptime").read_text().split()[0])]
+    starts += [p.stat().st_mtime for p in UFW_USER_FILES if p.exists()]  # a firewall change reloads ufw, which starts again
+    try:
+        starts.append(float(json.loads(COUNTERS_FILE.read_text())["reset"]))
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return {"available": ok, "since": max(starts), "hits": hits}
+
+
+def counters_reset():
+    for save_tool, ipt in (("iptables-save", "iptables"), ("ip6tables-save", "ip6tables")):
+        if shutil.which(ipt):
+            for chain in COUNTER_CHAINS:
+                tool([ipt, "-Z", chain], timeout=20)
+    ensure()
+    COUNTERS_FILE.write_text(json.dumps({"reset": time.time()}))
+    return rule_counters()
 
 
 def ufw_rule_argv(request):
@@ -1938,7 +2031,7 @@ def main(args):
         "vnstat-install": lambda: (apt_install("vnstat", "Network"), tool(["systemctl", "enable", "--now", "vnstat.service"]))[0],
         "firewall": firewall_status, "firewall-disable": firewall_disable, "firewall-install": firewall_install,
         "forwarding": fwd_status, "proxy": proxy_status, "migrate": migrate,
-        "firewall-confirm": firewall_confirm, "firewall-revert": firewall_revert,
+        "firewall-confirm": firewall_confirm, "firewall-revert": firewall_revert, "firewall-counters-reset": counters_reset,
         "caddy-install": lambda: apt_install("caddy", "Proxy"), "socat-install": lambda: apt_install("socat", "Proxy"),
     }
     with_request = {"firewall-rules": lambda r: with_rollback("firewall-rules " + str(r.get("op", "")), lambda: nsg_change(r)),

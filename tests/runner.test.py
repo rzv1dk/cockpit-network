@@ -215,3 +215,55 @@ assert "pending" not in m.with_rollback("firewall-rules save", change) and m.rol
 print("Firewall apply-with-rollback tests passed.")
 
 print("Port forwarding, Caddy and socat validation and generated config tests passed.")
+
+# Match counts: the n-th rule ufw's file adds to a chain is the n-th in the kernel; only security rules (nsg:) count.
+import tempfile as _tf, types as _types
+with _tf.TemporaryDirectory() as d:
+    user = Path(d) / "user.rules"
+    hexc = lambda t: t.encode().hex()
+    user.write_text(f"""*filter
+:ufw-user-input - [0:0]
+### RULES ###
+
+### tuple ### allow tcp 22 0.0.0.0/0 any 0.0.0.0/0 in comment={hexc('nsg:ssh')}
+-A ufw-user-input -p tcp --dport 22 -j ACCEPT
+
+### tuple ### allow tcp 8080 0.0.0.0/0 any 0.0.0.0/0 in comment={hexc('mine')}
+-A ufw-user-input -p tcp --dport 8080 -j ACCEPT
+
+### tuple ### limit tcp 2222 0.0.0.0/0 any 0.0.0.0/0 in comment={hexc('nsg:Limit-2222-tcp')}
+-A ufw-user-input -p tcp --dport 2222 -m conntrack --ctstate NEW -m recent --set
+-A ufw-user-input -p tcp --dport 2222 -m conntrack --ctstate NEW -m recent --update --seconds 30 --hitcount 6 -j ufw-user-limit
+-A ufw-user-input -p tcp --dport 2222 -j ufw-user-limit-accept
+
+### tuple ### allow any 53 0.0.0.0/0 any 0.0.0.0/0 out comment={hexc('nsg:DNS')}
+-A ufw-user-output -p tcp --dport 53 -j ACCEPT
+-A ufw-user-output -p udp --dport 53 -j ACCEPT
+
+### END RULES ###
+COMMIT
+""")
+    saved = """*filter
+[3:180] -A ufw-user-input -p tcp -m tcp --dport 22 -j ACCEPT
+[9:540] -A ufw-user-input -p tcp -m tcp --dport 8080 -j ACCEPT
+[8:480] -A ufw-user-input -p tcp -m tcp --dport 2222 -m conntrack --ctstate NEW -m recent --set --name DEFAULT --mask 255.255.255.255 --rsource
+[2:120] -A ufw-user-input -p tcp -m tcp --dport 2222 -m conntrack --ctstate NEW -m recent --update --seconds 30 --hitcount 6 --name DEFAULT --mask 255.255.255.255 --rsource -j ufw-user-limit
+[6:360] -A ufw-user-input -p tcp -m tcp --dport 2222 -j ufw-user-limit-accept
+[1:60] -A ufw-user-output -p tcp -m tcp --dport 53 -j ACCEPT
+[4:240] -A ufw-user-output -p udp -m udp --dport 53 -j ACCEPT
+COMMIT
+"""
+    real_tool, real_which, real_files = m.tool, m.shutil.which, m.UFW_USER_FILES
+    m.UFW_USER_FILES = (user, Path(d) / "user6.rules")
+    m.shutil.which = lambda name: "/usr/sbin/" + name
+    m.tool = lambda argv, text=None, timeout=30: _types.SimpleNamespace(returncode=0, stdout=saved, stderr="")
+    m.COUNTERS_FILE = Path(d) / "counters.json"
+    try:
+        c = m.rule_counters()
+        assert c["available"] and c["hits"] == {"inbound:ssh": {"packets": 3, "bytes": 180}, "inbound:Limit-2222-tcp": {"packets": 8, "bytes": 480},
+                                                "outbound:DNS": {"packets": 5, "bytes": 300}}, c
+        saved = saved.replace("[1:60] -A ufw-user-output -p tcp -m tcp --dport 53 -j ACCEPT\n", "")  # the kernel lost a rule
+        assert not m.rule_counters()["available"], "counts are not guessed when the kernel and the file disagree"
+    finally:
+        m.tool, m.shutil.which, m.UFW_USER_FILES = real_tool, real_which, real_files
+print("Firewall match counts: matching ufw's rules to the kernel's counters tests passed.")

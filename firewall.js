@@ -71,8 +71,29 @@ function defaultRules(fw, direction) {
            [65001, "AllowReplies", "Any", "Any", "Any", "Any", "allow", "Replies to connections that were allowed in."],
            [65500, d.outgoing === "allow" ? "AllowAllOutBound" : "DenyAllOutBound", "Any", "Any", "Any", "Any", d.outgoing, "Everything not matched above. Change it under Settings."]];
     return rows.map(([p, name, port, proto, src, dst, action, note]) => h("tr", { class: "default-rule", title: note },
-        h("td", { class: "mono" }, String(p)), h("td", { title: name }, h("div", {}, name), h("div", { class: "sub" }, "Default rule")), h("td", {}, port), h("td", {}, proto),
-        h("td", {}, src), h("td", {}, dst), h("td", {}, actionBadge(action === "reject" ? "deny" : action)), h("td", { class: "act" })));
+        h("td", { class: "mono" }, String(p)), h("td", { title: name }, h("div", {}, name), h("div", { class: "sub" }, "Default rule")), h("td", { class: "mono" }, portText(port, proto)),
+        h("td", {}, src), h("td", {}, dst), h("td", {}, actionBadge(action === "reject" ? "deny" : action)),
+        h("td", { class: "num sub", title: "ufw's built-in rules aren't counted here" }, "—"), h("td", { class: "act" })));
+}
+/* Matches: new connections a rule decided, from the kernel's counters. */
+function hitsCell(fw, r) {
+    const c = fw.counters;
+    if (!c || !c.available || r.enabled === false || !fw.active) return h("td", { class: "num sub" }, "—");
+    const hit = c.hits[`${r.direction}:${r.name}`] || { packets: 0, bytes: 0 };
+    return h("td", { class: "num", title: `${hit.packets.toLocaleString()} new connection${hit.packets === 1 ? "" : "s"}, ${formatBytes(hit.bytes)}` },
+        hit.packets.toLocaleString());
+}
+function formatBytes(n) {
+    const units = ["B", "KB", "MB", "GB", "TB"];
+    let i = 0;
+    while (n >= 1024 && i < units.length - 1) { n /= 1024; i++ }
+    return `${i ? n.toFixed(1) : n} ${units[i]}`;
+}
+/* Port and protocol in one column: 22/TCP, Any/UDP, ICMP, Any. */
+function portText(ports, protocol) {
+    const port = ports === "*" || ports === "Any" ? "Any" : ports;
+    const proto = protocol === "any" || protocol === "Any" ? "" : protocol.toUpperCase();
+    return proto === "ICMP" ? "ICMP" : proto ? `${port}/${proto}` : port;
 }
 function nsgRow(fw, r) {
     const busy = state.fwWorking;
@@ -87,10 +108,10 @@ function nsgRow(fw, r) {
         h("td", { class: "mono" }, String(r.priority)),
         h("td", { title: r.name }, h("div", { class: "name" }, r.name), r.description ? h("div", { class: "sub", title: r.description }, r.description) : null,
             r.iface || r.log ? h("div", { class: "sub" }, [r.iface ? `on ${r.iface}` : "", r.log ? (r.log === "log" ? "logs new connections" : "logs all packets") : ""].filter(Boolean).join(" · ")) : null),
-        h("td", { class: "mono" }, r.destinationPorts === "*" ? "Any" : r.destinationPorts, r.sourcePorts !== "*" ? h("div", { class: "sub" }, `from port ${r.sourcePorts}`) : null),
-        h("td", {}, r.protocol === "any" ? "Any" : r.protocol.toUpperCase()),
+        h("td", { class: "mono" }, portText(r.destinationPorts, r.protocol), r.sourcePorts !== "*" ? h("div", { class: "sub" }, `from port ${r.sourcePorts}`) : null),
         h("td", {}, endpointText(r.source)), h("td", {}, endpointText(r.destination)),
         h("td", {}, off ? badge("Disabled") : actionBadge(r.action)),
+        hitsCell(fw, r),
         h("td", { class: "act" }, h("div", { class: "row-actions fw-actions" },
             button("Edit", () => nsgEditor(fw, r), { disabled: busy }),
             button(off ? "Enable" : "Disable", toggle, { disabled: busy }),
@@ -133,6 +154,13 @@ function firewallPage() {
                     r => r.added.length ? `The firewall is on. Added: ${r.added.join(", ")}.` : "The firewall is on.");
             });
     };
+    const resetCounts = async () => {
+        if (!await ask("Every security rule's match count goes back to 0 and counting starts again now. Rules are not changed.", { title: "Reset match counts", label: "Reset counts" })) return;
+        state.fwWorking = true; render();
+        try { fw.counters = await NET.firewallCountersReset(); toast("Match counts reset.") }
+        catch (e) { toast(e.message, true) }
+        finally { state.fwWorking = false; render() }
+    };
     const turnOff = async () => {
         if (!await ask("All traffic is allowed until it is turned on again. The rules are kept.", { title: "Turn the firewall off", label: "Turn off", danger: true })) return;
         void fwDo(() => NET.firewallDisable(), "The firewall is off. Rules are kept.");
@@ -168,17 +196,21 @@ function firewallPage() {
                 h("input", { type: "search", placeholder: "Filter rules", value: state.fwSearch, "aria-label": "Filter rules",
                     oninput: e => { state.fwSearch = e.target.value; render(); const i = document.querySelector("input[aria-label='Filter rules']"); i?.focus(); i?.setSelectionRange(i.value.length, i.value.length) } }),
                 h("span", { class: "spacer" }),
+                button("Reset counts", resetCounts, { disabled: state.fwWorking || !fw.active || !fw.counters?.available }),
                 button(state.fwBusy ? "Loading…" : "Refresh", () => void loadFirewall(), { disabled: state.fwBusy }),
                 button("Import", () => fwImport(fw), { disabled: state.fwWorking }),
                 button("Export", () => fwExport(fw), { disabled: !fw.rules.length }),
                 button("Add", () => nsgEditor(fw, null, { direction }), { kind: "primary", disabled: state.fwWorking })),
             h("table", { class: "grid fw-table" },
-                h("colgroup", {}, h("col", { class: "c-prio" }), h("col"), h("col", { class: "c-port" }), h("col", { class: "c-proto" }),
-                    h("col", { class: "c-end" }), h("col", { class: "c-end" }), h("col", { class: "c-action" }), h("col", { class: "c-fwact" })),
-                h("thead", {}, h("tr", {}, ["Priority", "Name", "Port", "Protocol", "Source", "Destination", "Action", ""].map(t => h("th", {}, t)))),
+                h("colgroup", {}, h("col", { class: "c-prio" }), h("col"), h("col", { class: "c-port" }),
+                    h("col", { class: "c-end" }), h("col", { class: "c-end" }), h("col", { class: "c-action" }), h("col", { class: "c-hits" }), h("col", { class: "c-fwact" })),
+                h("thead", {}, h("tr", {}, ["Priority", "Name", "Port", "Source", "Destination", "Action", "Matches", ""].map(t => h("th", { class: t === "Matches" ? "num" : null }, t)))),
                 h("tbody", {}, shown.map(r => nsgRow(fw, r)),
                     !rules.length ? h("tr", {}, h("td", { colspan: 8, class: "empty" }, `No ${direction} rules yet. Add makes one.`)) : null,
                     state.fwSearch ? null : defaultRules(fw, direction))),
+            fw.active ? h("p", { class: "help fw-counted" }, !fw.counters?.available
+                ? "Match counts aren't available: the kernel's rules don't line up with ufw's files. Reload the firewall to count again."
+                : `Matches: new connections each rule decided since ${new Date(fw.counters.since * 1000).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}. Counting starts again when the server restarts, the firewall changes, or Reset counts is used.`) : null,
             h("p", { class: "help" }, "Rules are checked from the lowest priority number up; the first enabled rule that matches decides; disabled rules are kept but not applied. Each rule becomes one or more ufw rules (labelled nsg:NAME), applied in that order. The default rules (65000 and up) are built into ufw.")),
         fw.foreign.length ? panel("Other ufw rules",
             h("p", {}, `${fw.foreign.length} ufw rule${fw.foreign.length === 1 ? " was" : "s were"} made outside this page. They're kept, and checked after the security rules.`),
