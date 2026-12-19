@@ -35,6 +35,15 @@ PORT_SPEC_RE = re.compile(r"\d{1,5}")
 HOST_RE = re.compile(r"(?=.{1,253}$)([A-Za-z0-9_]([A-Za-z0-9_-]{0,61}[A-Za-z0-9])?)(\.[A-Za-z0-9_]([A-Za-z0-9_-]{0,61}[A-Za-z0-9])?)*")
 
 
+def ip_text(value, network=False):
+    """An IP address (or, with network, an address or CIDR range) from a request, as its standard text; ValueError if it
+    isn't one. Python accepts an IPv6 zone after % (fe80::1%eth0) as free text, newlines and all, and that text would
+    reach the nftables rules, the socat units and the Caddyfile, so a zone is refused."""
+    if not isinstance(value, str) or "%" in value:
+        raise ValueError(f"{value!r} isn't an IP address")
+    return str(ipaddress.ip_network(value, strict=False) if network else ipaddress.ip_address(value))
+
+
 def ensure():
     for d in (STATE, LOGS, ETC):
         d.mkdir(parents=True, exist_ok=True, mode=0o750 if d != ETC else 0o755)
@@ -546,7 +555,7 @@ def ufw_rule_argv(request):
         value = (request.get(key) or "any").strip()
         if value != "any":
             try:
-                value = str(ipaddress.ip_network(value, strict=False)) if "/" in value else str(ipaddress.ip_address(value))
+                value = ip_text(value, network="/" in value)
             except ValueError:
                 raise RuntimeError(f"{label} must be Anywhere, an address such as 192.0.2.10, or a network such as 192.0.2.0/24.") from None
         addresses[key] = value
@@ -848,7 +857,7 @@ def nsg_endpoint(value, label):
         clean = []
         for item in [r for r in raw if r][:20]:
             try:
-                clean.append(str(ipaddress.ip_network(item, strict=False)) if "/" in item else str(ipaddress.ip_address(item)))
+                clean.append(ip_text(item, network="/" in str(item)))
             except ValueError:
                 raise RuntimeError(f"{label}: {item} isn't an IP address or CIDR range (such as 192.0.2.0/24).") from None
         if not clean:
@@ -998,7 +1007,7 @@ def ufw_delete_spec(spec):
         ufw("--force", "delete", *words)
 
 
-UFW_WORD = re.compile(r"[A-Za-z0-9._:/,@\[\]-]{1,100}")
+UFW_WORD = re.compile(r"[A-Za-z0-9._:/,@\[\]][A-Za-z0-9._:/,@\[\]-]{0,99}")  # never an option such as --force
 
 
 def ufw_spec_clean(text):
@@ -1223,9 +1232,9 @@ def port_number(value, label):
 
 
 def clean_host(value, label, allow_names=True):
-    value = (value or "").strip()
+    value = value.strip() if isinstance(value, str) else ""
     try:
-        return str(ipaddress.ip_address(value.strip("[]")))
+        return ip_text(value.strip("[]"))
     except ValueError:
         pass
     if allow_names and HOST_RE.fullmatch(value):
@@ -1469,15 +1478,18 @@ def fwd_rule_clean(request, rules, old=None):
     if isinstance(sources, str):
         sources = [s for s in re.split(r"[\s,]+", sources) if s]
     clean = []
+    if not isinstance(sources, list):
+        raise RuntimeError("Allowed sources: addresses or CIDR ranges.")
     for s in sources[:20]:
         try:
-            clean.append(str(ipaddress.ip_network(s, strict=False)))
+            clean.append(ip_text(s, network=True))
         except ValueError:
             raise RuntimeError(f"Allowed sources: {s} isn't an address or CIDR range.") from None
     rule["sources"] = clean
     if rule["kind"] == "forward":
         try:
-            rule["toHost"] = str(ipaddress.ip_address((request.get("toHost") or "").strip().strip("[]")))
+            to_host = request.get("toHost") or ""
+            rule["toHost"] = ip_text(to_host.strip().strip("[]") if isinstance(to_host, str) else to_host)
         except ValueError:
             raise RuntimeError("Forward to: enter the other machine's IP address.") from None
         families = {ipaddress.ip_network(s).version for s in clean} | {ipaddress.ip_address(rule["toHost"]).version}
@@ -1546,9 +1558,15 @@ def fwd_route_rules(rules):
     wanted = []
     for rule in rules:
         if rule.get("enabled", True) and rule["kind"] == "forward":
+            # Only what the rule forwards: its interface and allowed sources too, so the server doesn't route anything
+            # else (such as packets sent straight to the other machine's address) there. ufw writes a single
+            # address without /32 or /128.
+            sources = [s.rsplit("/", 1)[0] if s.endswith(("/32", "/128")) else s for s in rule.get("sources") or []] or ["any"]
             for proto in (["tcp", "udp"] if rule["proto"] == "both" else [rule["proto"]]):
-                wanted.append(["route", "allow", "proto", proto, "to", rule["toHost"], "port", str(rule["toPort"]),
-                               "comment", f"{FWD_ROUTE_TAG}{rule['name']}"])
+                for source in sources:
+                    wanted.append(["route", "allow"] + (["in", "on", rule["iface"]] if rule.get("iface") else []) +
+                                  ["proto", proto] + (["from", source] if source != "any" else []) +
+                                  ["to", rule["toHost"], "port", str(rule["toPort"]), "comment", f"{FWD_ROUTE_TAG}{rule['name']}"])
     keys_wanted = [ufw_key(describe_rule(w)) for w in wanted]
     for spec in current:
         if ufw_key(spec) not in keys_wanted:
@@ -1703,9 +1721,12 @@ def web_clean(request, sites, old=None):
     parsed = urllib.parse.urlparse(upstream if "://" in upstream else "http://" + upstream)
     if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.path not in ("", "/") or parsed.query:
         raise RuntimeError("Send to: an address such as 127.0.0.1:8096 or https://192.0.2.5:8443.")
-    clean_host(parsed.hostname, "Send to")
-    port = parsed.port or (443 if parsed.scheme == "https" else 80)
-    site["upstream"] = f"{parsed.scheme}://{('[' + parsed.hostname + ']') if ':' in parsed.hostname else parsed.hostname}:{port}"
+    host = clean_host(parsed.hostname, "Send to")  # the checked form goes into the Caddyfile, never the raw text
+    try:
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    except ValueError:
+        raise RuntimeError("Send to: the port is a number from 1 to 65535.") from None
+    site["upstream"] = f"{parsed.scheme}://{('[' + host + ']') if ':' in host else host}:{port}"
     if request.get("tls") not in ("auto", "internal", "off"):
         raise RuntimeError("Choose how HTTPS works for this address.")
     site["tls"] = request["tls"]
@@ -1770,11 +1791,16 @@ def socat_unit(p):
         cmd = f"/usr/bin/socat TCP-LISTEN:{p['port']},fork,reuseaddr{bind} TCP:{target}:{p['toPort']}"
     else:
         cmd = f"/usr/bin/socat -T 60 UDP-RECVFROM:{p['port']},fork,reuseaddr{bind} UDP-SENDTO:{target}:{p['toPort']}"
-    caps = "AmbientCapabilities=CAP_NET_BIND_SERVICE\n" if p["port"] < 1024 else ""
+    low = p["port"] < 1024
+    caps = "AmbientCapabilities=CAP_NET_BIND_SERVICE\n" if low else ""
+    # socat only relays network traffic: no capabilities beyond binding a low port, no devices, kernel settings or namespaces.
+    sandbox = (f"CapabilityBoundingSet={'CAP_NET_BIND_SERVICE' if low else ''}\nPrivateDevices=yes\nProtectKernelTunables=yes\n"
+               "ProtectKernelModules=yes\nProtectKernelLogs=yes\nProtectControlGroups=yes\nRestrictNamespaces=yes\nLockPersonality=yes\n"
+               "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK\nSystemCallArchitectures=native\n")
     return (f"{MARK}\n[Unit]\nDescription=Network proxy {p['name']}: {p['proto']} {p['port']} to {p['host']}:{p['toPort']}\n"
             f"After=network-online.target\nWants=network-online.target\n\n[Service]\nDynamicUser=yes\n{caps}ExecStart={cmd}\n"
-            "Restart=always\nRestartSec=3\nSuccessExitStatus=SIGTERM 143\nNoNewPrivileges=yes\nProtectSystem=strict\nProtectHome=yes\nPrivateTmp=yes\n\n"
-            "[Install]\nWantedBy=multi-user.target\n")
+            "Restart=always\nRestartSec=3\nSuccessExitStatus=SIGTERM 143\nNoNewPrivileges=yes\nProtectSystem=strict\nProtectHome=yes\nPrivateTmp=yes\n"
+            f"{sandbox}\n[Install]\nWantedBy=multi-user.target\n")
 
 
 def tcp_clean(request, items, old=None):

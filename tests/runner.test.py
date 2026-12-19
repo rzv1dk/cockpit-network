@@ -99,6 +99,51 @@ assert "UDP-RECVFROM:53,fork,reuseaddr,bind=192.0.2.10 UDP-SENDTO:[2001:db8::53]
 fails(lambda: m.fwd_rule_clean({"name": "bad name", "kind": "redirect", "proto": "tcp", "port": 1, "toPort": 2}, []), "")
 fails(lambda: m.web_clean({"name": "emby", "site": "x.example.com", "upstream": "127.0.0.1:1", "tls": "auto"}, [site]), "")
 
+# An IPv6 zone (fe80::1%eth0) is free text to Python, newlines included: it must never reach a unit, nft or the Caddyfile.
+zoned = "fe80::1%x\nExecStartPre=+sh -c 'id > pwned'\nX"
+fails(lambda: m.tcp_clean({"name": "z", "proto": "tcp", "port": 2300, "toPort": 22, "host": zoned}, []), "Send to")
+fails(lambda: m.tcp_clean({"name": "z", "proto": "tcp", "port": 2300, "toPort": 22, "host": "fe80::1%eth0"}, []), "Send to")
+fails(lambda: m.tcp_clean({"name": "z", "proto": "tcp", "port": 2300, "toPort": 22, "host": "192.0.2.1", "bind": "fe80::1%eth0"}, []), "Listen on")
+fails(lambda: m.tcp_clean({"name": "z", "proto": "tcp", "port": 2300, "toPort": 22, "host": ["192.0.2.1"]}, []), "Send to")
+fails(lambda: m.fwd_rule_clean({"name": "z", "kind": "forward", "proto": "tcp", "port": 84, "toHost": "fe80::1%x\n}\ntable inet evil {"}, []), "IP address")
+fails(lambda: m.fwd_rule_clean({"name": "z", "kind": "forward", "proto": "tcp", "port": 84, "toHost": "2001:db8::5",
+                                "sources": ["fe80::%x\n}/64"]}, []), "isn't an address")
+fails(lambda: m.fwd_rule_clean({"name": "z", "kind": "forward", "proto": "tcp", "port": 84, "toHost": "2001:db8::5", "sources": {"a": 1}}, []), "Allowed sources")
+fails(lambda: m.web_clean({"name": "z", "site": "z.example.com", "upstream": "http://[fe80::1%x}{$HOME} b]:80", "tls": "auto"}, []), "Send to")
+fails(lambda: m.web_clean({"name": "z", "site": "z.example.com", "upstream": "http://127.0.0.1:99999", "tls": "auto"}, []), "Send to")
+fails(lambda: m.nsg_endpoint({"kind": "ip", "addresses": ["fe80::1%eth0"]}, "Source"), "isn't an IP address")
+fails(lambda: m.nsg_endpoint({"kind": "ip", "addresses": [5]}, "Source"), "isn't an IP address")
+assert m.web_clean({"name": "z", "site": "z.example.com", "upstream": "https://[2001:DB8::5]:8443", "tls": "auto"}, [])["upstream"] == \
+    "https://[2001:db8::5]:8443"
+# socat runs sandboxed: no capabilities beyond binding a low port.
+assert "CapabilityBoundingSet=\n" in m.socat_unit(tcp) and "CapabilityBoundingSet=CAP_NET_BIND_SERVICE\n" in m.socat_unit(udp)
+assert "RestrictNamespaces=yes" in m.socat_unit(tcp) and m.socat_unit(tcp).endswith("\n\n[Install]\nWantedBy=multi-user.target\n")
+
+# A Forward rule's routed ufw rule allows only what the rule forwards: its interface and allowed sources.
+added, deleted, real = [], [], (m.ufw_added, m.ufw, m.ufw_delete_spec, m.shutil.which)
+m.shutil.which = lambda name: "/usr/sbin/" + name
+m.ufw_added = lambda: ["route allow proto tcp to 192.0.2.20 port 22 comment 'cockpit-network:NAS-SSH'", "allow 22/tcp"]
+m.ufw = lambda *a, timeout=120: added.append(list(a)) or ""
+m.ufw_delete_spec = deleted.append
+try:
+    m.fwd_route_rules([forward, redirect])
+    assert deleted == ["route allow proto tcp to 192.0.2.20 port 22 comment 'cockpit-network:NAS-SSH'"], deleted
+    assert added == [["route", "allow", "in", "on", "eth0", "proto", proto, "from", source, "to", "192.0.2.20", "port", "22",
+                      "comment", "cockpit-network:NAS-SSH"] for proto in ("tcp", "udp") for source in ("100.64.0.0/10", "198.51.100.7")], added
+    # Already there (as ufw writes it back): nothing is changed.
+    written = [" ".join(a[:-1]) + f" '{a[-1]}'" for a in added]
+    m.ufw_added = lambda: written
+    added.clear(); deleted.clear()
+    m.fwd_route_rules([forward])
+    assert not added and not deleted, (added, deleted)
+    # No interface or sources: from anywhere, as before.
+    m.ufw_added = lambda: []
+    m.fwd_route_rules([dict(forward, iface="", sources=[], proto="tcp")])
+    assert added == [["route", "allow", "proto", "tcp", "to", "192.0.2.20", "port", "22", "comment", "cockpit-network:NAS-SSH"]], added
+finally:
+    m.ufw_added, m.ufw, m.ufw_delete_spec, m.shutil.which = real
+print("Address zones, socat sandbox and routed rules for Forward tests passed.")
+
 # Firewall: ufw rules read back, security rules expanded into ufw commands, and the lockout check.
 rule = m.ufw_rule_parse("ufw allow in on eth0 from 10.0.0.0/8 port 1000:2000 to any port 9090 proto tcp comment 'nsg:Web'")
 assert (rule["action"], rule["iface"], rule["from"], rule["fromPort"], rule["port"], rule["proto"], rule["comment"]) == \
@@ -144,7 +189,8 @@ assert dry[-1] == ["ufw", "--dry-run", "allow", "in", "on", "eth0", "to", "any",
 assert m.ufw_spec_clean("route allow in on wg0 out on eth0") == "route allow in on wg0 out on eth0"
 for text, message in [("", "Enter the ufw rule"), ("allow 22; reboot", "doesn't take"), ("delete allow 22", "Start with allow"),
                       ("allow 80 comment 'nsg:x'", "managed here"), ("allow 80 comment 'a' extra", "comment last"),
-                      ("allow 80 comment", "comment last"), ("allow 'unterminated", "unmatched quote"), ("allow $(id)", "doesn't take")]:
+                      ("allow 80 comment", "comment last"), ("allow 'unterminated", "unmatched quote"), ("allow $(id)", "doesn't take"),
+                      ("allow --force 80", "doesn't take"), ("allow from -x to any", "doesn't take")]:
     fails(lambda t=text: m.ufw_spec_clean(t), message)
 m.tool = lambda argv, timeout=60: SimpleNamespace(returncode=1, stdout="ERROR: Bad port '99999'", stderr="")
 fails(lambda: m.ufw_spec_clean("allow to any port 99999"), "ufw refused it: Bad port")
