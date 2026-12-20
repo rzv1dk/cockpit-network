@@ -20,7 +20,7 @@ import urllib.parse
 import uuid
 from pathlib import Path
 
-VERSION = "1.7.3"
+VERSION = "1.7.4"
 RUNNER = "/usr/local/sbin/cockpit-network-runner"
 ETC = Path("/etc/cockpit-network")
 STATE = Path("/var/lib/cockpit-network")
@@ -1091,11 +1091,15 @@ def nsg_change(request):
         new = [r for r in rules if r["name"] != old] + [rule]
         summary = f"{'changed' if old else 'added'} {rule['direction']} rule {rule['priority']} {rule['name']}"
     elif op == "delete":
-        name = request.get("name")
-        if not any(r["name"] == name for r in rules):
-            raise RuntimeError("That rule has been removed. Reload the list.")
-        new = [r for r in rules if r["name"] != name]
-        summary = f"deleted rule {name}"
+        # One rule ("name") or several at once ("names"), applied as one change.
+        names = request.get("names") if "names" in request else [request.get("name")]
+        if not isinstance(names, list) or not names or len(names) > 500 or not all(isinstance(n, str) for n in names):
+            raise RuntimeError("Choose the rules to delete.")
+        missing = [n for n in names if not any(r["name"] == n for r in rules)]
+        if missing:
+            raise RuntimeError(f"{'That rule has' if len(names) == 1 else 'Some of those rules have'} been removed. Reload the list.")
+        new = [r for r in rules if r["name"] not in names]
+        summary = f"deleted rule {names[0]}" if len(names) == 1 else f"deleted {len(names)} rules: {', '.join(names)}"
     elif op == "import":
         new, used = list(rules), {r["name"] for r in rules}
         converted = []
@@ -1140,12 +1144,20 @@ def nsg_change(request):
         summary = f"imported {len(converted)} ufw rules as {len(new) - len(rules)} security rules"
         keep_others = [spec for spec in ufw_added() if spec not in converted and not is_nsg(spec)]
     elif op == "delete-other":
-        spec = request.get("spec")
-        if spec not in ufw_added() or is_nsg(spec):
-            raise RuntimeError("That ufw rule has changed or been removed. Reload the list.")
-        ufw_delete_spec(spec)
-        log_change(f"deleted ufw rule {spec}", f"ufw delete {spec}", "Firewall")
-        return {"changed": f"deleted ufw {spec}"}
+        # One ufw rule ("spec") or several ("specs"); every one is checked before any is deleted.
+        specs = request.get("specs") if "specs" in request else [request.get("spec")]
+        if not isinstance(specs, list) or not specs or len(specs) > 500 or not all(isinstance(s, str) for s in specs):
+            raise RuntimeError("Choose the ufw rules to delete.")
+        current = ufw_added()
+        if any(spec not in current or is_nsg(spec) for spec in specs) or len(set(specs)) != len(specs):
+            raise RuntimeError(f"{'That ufw rule has' if len(specs) == 1 else 'Some of those ufw rules have'} changed or been removed. Reload the list.")
+        for spec in specs:
+            ufw_delete_spec(spec)
+        if len(specs) == 1:
+            log_change(f"deleted ufw rule {specs[0]}", f"ufw delete {specs[0]}", "Firewall")
+            return {"changed": f"deleted ufw {specs[0]}"}
+        log_change(f"deleted {len(specs)} ufw rules", "\n".join(f"ufw delete {s}" for s in specs), "Firewall")
+        return {"changed": f"deleted {len(specs)} ufw rules"}
     elif op == "edit-other":
         spec = request.get("spec")
         current = ufw_added()

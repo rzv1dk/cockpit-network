@@ -144,6 +144,39 @@ finally:
     m.ufw_added, m.ufw, m.ufw_delete_spec, m.shutil.which = real
 print("Address zones, socat sandbox and routed rules for Forward tests passed.")
 
+# Deleting several rules at once: security rules in one apply; other ufw rules each checked before any is deleted.
+saved = {k: getattr(m, k) for k in ("nsg_data", "firewall_status", "nsg_apply", "save_nsg", "log_change", "ufw_added", "ufw_delete_spec", "nsg_expand")}
+data = {"rules": [{"name": n, "direction": "inbound", "priority": p} for n, p in (("ssh", 100), ("Web", 110), ("Old", 120))]}
+applied, saved_rules, logged, gone = [], [], [], []
+m.shutil.which = lambda name: "/usr/sbin/" + name
+m.nsg_data = lambda: {"rules": list(data["rules"])}
+m.firewall_status = lambda: {"active": False, "defaults": {}, "cockpitPort": 9090, "foreign": []}
+m.nsg_apply = lambda new, old, keep=None: applied.append([r["name"] for r in new]) or []
+m.save_nsg = lambda d: saved_rules.append([r["name"] for r in d["rules"]])
+m.log_change = lambda *a, **k: logged.append(a[0])
+m.ufw_added = lambda: ["allow 8080/tcp", "deny from 203.0.113.9", "allow 22/tcp comment 'nsg:ssh'"]
+m.ufw_delete_spec = gone.append
+m.nsg_expand = lambda r: []
+try:
+    result = m.nsg_change({"op": "delete", "names": ["Web", "Old"]})
+    assert applied == [["ssh"]] and saved_rules == [["ssh"]] and result["changed"] == "deleted 2 rules: Web, Old", (applied, result)
+    m.nsg_change({"op": "delete", "name": "ssh"})  # one rule, as before
+    assert applied[-1] == ["Web", "Old"]
+    for request in ({"op": "delete", "names": ["Web", "Gone"]}, {"op": "delete", "names": []}, {"op": "delete", "names": "Web"}):
+        fails(lambda r=request: m.nsg_change(r), "")
+    assert len(applied) == 2, "a refused request applies nothing"
+    result = m.nsg_change({"op": "delete-other", "specs": ["allow 8080/tcp", "deny from 203.0.113.9"]})
+    assert gone == ["allow 8080/tcp", "deny from 203.0.113.9"] and result["changed"] == "deleted 2 ufw rules" and "deleted 2 ufw rules" in logged
+    gone.clear()
+    for request in ({"op": "delete-other", "specs": ["allow 8080/tcp", "allow 9999/tcp"]}, {"op": "delete-other", "specs": ["allow 22/tcp comment 'nsg:ssh'"]},
+                    {"op": "delete-other", "specs": ["allow 8080/tcp", "allow 8080/tcp"]}):
+        fails(lambda r=request: m.nsg_change(r), "Reload the list")
+    assert not gone, "nothing is deleted when one of them can't be"
+finally:
+    for k, v in saved.items():
+        setattr(m, k, v)
+print("Delete selected: several security rules in one change, several other ufw rules checked first tests passed.")
+
 # Firewall: ufw rules read back, security rules expanded into ufw commands, and the lockout check.
 rule = m.ufw_rule_parse("ufw allow in on eth0 from 10.0.0.0/8 port 1000:2000 to any port 9090 proto tcp comment 'nsg:Web'")
 assert (rule["action"], rule["iface"], rule["from"], rule["fromPort"], rule["port"], rule["proto"], rule["comment"]) == \

@@ -115,3 +115,9 @@ table.grid.fw-table th.num, table.grid.fw-table td.num { text-align: right; font
 .fw-table col.c-port { width: 6.5rem; }
 .fw-table col.c-end { width: 7.5rem; }
 .fw-table col.c-hits { width: 4.8rem; }
+
+/* Firewall: choose several rules to delete at once. */
+.fw-table col.c-sel { width: 2rem; }
+.fw-table td.sel, .fw-table th.sel, .foreign td.sel { width: 2rem; text-align: center; padding-left: 8px; padding-right: 0; }
+input.pick { margin: 0; }
+table.grid tr.picked td { background: color-mix(in srgb, var(--accent) 7%, transparent); }

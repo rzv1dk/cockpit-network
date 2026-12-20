@@ -3,7 +3,7 @@
 "use strict";
 
 const TS = (() => {
-    const PLUGIN_VERSION = "1.7.3";
+    const PLUGIN_VERSION = "1.7.4";
     const REPO = "rzv1dk/cockpit-network";
 
     function run(argv, { admin = false, timeout = 30 } = {}) {

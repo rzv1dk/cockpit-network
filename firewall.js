@@ -71,6 +71,7 @@ function defaultRules(fw, direction) {
            [65001, "AllowReplies", "Any", "Any", "Any", "Any", "allow", "Replies to connections that were allowed in."],
            [65500, d.outgoing === "allow" ? "AllowAllOutBound" : "DenyAllOutBound", "Any", "Any", "Any", "Any", d.outgoing, "Everything not matched above. Change it under Settings."]];
     return rows.map(([p, name, port, proto, src, dst, action, note]) => h("tr", { class: "default-rule", title: note },
+        h("td", { class: "sel" }),
         h("td", { class: "mono" }, String(p)), h("td", { title: name }, h("div", {}, name), h("div", { class: "sub" }, "Default rule")), h("td", { class: "mono" }, portText(port, proto)),
         h("td", {}, src), h("td", {}, dst), h("td", {}, actionBadge(action === "reject" ? "deny" : action)),
         h("td", { class: "num sub", title: "ufw's built-in rules aren't counted here" }, "—"), h("td", { class: "act" })));
@@ -95,6 +96,30 @@ function portText(ports, protocol) {
     const proto = protocol === "any" || protocol === "Any" ? "" : protocol.toUpperCase();
     return proto === "ICMP" ? "ICMP" : proto ? `${port}/${proto}` : port;
 }
+/* Rows chosen for Delete selected: security rules by direction and name, other ufw rules by their spec. */
+const fwPicked = () => state.fwPick || (state.fwPick = new Set());
+const otherPicked = () => state.fwOtherPick || (state.fwOtherPick = new Set());
+const pickBox = (set, key, label, onchange) => h("input", { type: "checkbox", class: "pick", "aria-label": label, checked: set.has(key),
+    disabled: state.fwWorking, onchange: e => { if (e.target.checked) set.add(key); else set.delete(key); onchange?.(); render() } });
+const pickAll = (set, keys, label) => h("input", { type: "checkbox", class: "pick", "aria-label": label, disabled: state.fwWorking || !keys.length,
+    checked: keys.length > 0 && keys.every(k => set.has(k)), onchange: e => { keys.forEach(k => e.target.checked ? set.add(k) : set.delete(k)); render() } });
+async function deleteSelectedRules(fw, direction) {
+    const names = fw.rules.filter(r => r.direction === direction && fwPicked().has(`${direction}:${r.name}`)).map(r => r.name);
+    if (!names.length) return;
+    if (!await ask(`${names.length} ${direction} rule${names.length === 1 ? "" : "s"} will be deleted: ${names.join(", ")}.`,
+        { title: `Delete ${names.length} rule${names.length === 1 ? "" : "s"}`, label: "Delete", danger: true })) return;
+    await fwDo(extra => NET.firewallRules({ op: "delete", names, ...extra }), `Deleted ${names.length} rule${names.length === 1 ? "" : "s"}.`);
+    names.forEach(n => fwPicked().delete(`${direction}:${n}`));
+    render();
+}
+async function deleteSelectedOther(fw) {
+    const specs = fw.foreign.map(r => r.spec).filter(s => otherPicked().has(s));
+    if (!specs.length) return;
+    if (!await ask(specs.map(s => `ufw ${s}`).join("\n"), { title: `Delete ${specs.length} ufw rule${specs.length === 1 ? "" : "s"}`, label: "Delete", danger: true })) return;
+    await fwDo(extra => NET.firewallRules({ op: "delete-other", specs, ...extra }), `Deleted ${specs.length} ufw rule${specs.length === 1 ? "" : "s"}.`);
+    specs.forEach(s => otherPicked().delete(s));
+    render();
+}
 function nsgRow(fw, r) {
     const busy = state.fwWorking;
     const del = async () => {
@@ -104,7 +129,8 @@ function nsgRow(fw, r) {
     const off = r.enabled === false;
     const toggle = () => void fwDo(extra => NET.firewallRules({ op: "toggle", name: r.name, enabled: off, ...extra }),
         `${off ? "Enabled" : "Disabled"} ${r.name}.`);
-    return h("tr", { class: off ? "paused" : "" },
+    return h("tr", { class: `${off ? "paused" : ""} ${fwPicked().has(`${r.direction}:${r.name}`) ? "picked" : ""}` },
+        h("td", { class: "sel" }, pickBox(fwPicked(), `${r.direction}:${r.name}`, `Select ${r.name}`)),
         h("td", { class: "mono" }, String(r.priority)),
         h("td", { title: r.name }, h("div", { class: "name" }, r.name), r.description ? h("div", { class: "sub", title: r.description }, r.description) : null,
             r.iface || r.log ? h("div", { class: "sub" }, [r.iface ? `on ${r.iface}` : "", r.log ? (r.log === "log" ? "logs new connections" : "logs all packets") : ""].filter(Boolean).join(" · ")) : null),
@@ -136,6 +162,10 @@ function firewallPage() {
     const direction = state.fwDirection;
     const rules = fw.rules.filter(r => r.direction === direction);
     const shown = rules.filter(r => nsgMatches(r, state.fwSearch));
+    const shownKeys = shown.map(r => `${direction}:${r.name}`);
+    const pickedHere = rules.filter(r => fwPicked().has(`${direction}:${r.name}`)).length;
+    const otherKeys = fw.foreign.map(r => r.spec);
+    const otherPickedCount = otherKeys.filter(k => otherPicked().has(k)).length;
     const count = d => fw.rules.filter(r => r.direction === d).length;
     const offCount = d => fw.rules.filter(r => r.direction === d && r.enabled === false).length;
     const turnOn = () => {
@@ -200,13 +230,15 @@ function firewallPage() {
                 button(state.fwBusy ? "Loading…" : "Refresh", () => void loadFirewall(), { disabled: state.fwBusy }),
                 button("Import", () => fwImport(fw), { disabled: state.fwWorking }),
                 button("Export", () => fwExport(fw), { disabled: !fw.rules.length }),
+                pickedHere ? button(`Delete selected (${pickedHere})`, () => void deleteSelectedRules(fw, direction), { kind: "danger", disabled: state.fwWorking }) : null,
                 button("Add", () => nsgEditor(fw, null, { direction }), { kind: "primary", disabled: state.fwWorking })),
             h("table", { class: "grid fw-table" },
-                h("colgroup", {}, h("col", { class: "c-prio" }), h("col"), h("col", { class: "c-port" }),
+                h("colgroup", {}, h("col", { class: "c-sel" }), h("col", { class: "c-prio" }), h("col"), h("col", { class: "c-port" }),
                     h("col", { class: "c-end" }), h("col", { class: "c-end" }), h("col", { class: "c-action" }), h("col", { class: "c-hits" }), h("col", { class: "c-fwact" })),
-                h("thead", {}, h("tr", {}, ["Priority", "Name", "Port", "Source", "Destination", "Action", "Matches", ""].map(t => h("th", { class: t === "Matches" ? "num" : null }, t)))),
+                h("thead", {}, h("tr", {}, h("th", { class: "sel" }, pickAll(fwPicked(), shownKeys, `Select all ${direction} rules shown`)),
+                    ...["Priority", "Name", "Port", "Source", "Destination", "Action", "Matches", ""].map(t => h("th", { class: t === "Matches" ? "num" : null }, t)))),
                 h("tbody", {}, shown.map(r => nsgRow(fw, r)),
-                    !rules.length ? h("tr", {}, h("td", { colspan: 8, class: "empty" }, `No ${direction} rules yet. Add makes one.`)) : null,
+                    !rules.length ? h("tr", {}, h("td", { colspan: 9, class: "empty" }, `No ${direction} rules yet. Add makes one.`)) : null,
                     state.fwSearch ? null : defaultRules(fw, direction))),
             fw.active ? h("p", { class: "help fw-counted" }, !fw.counters?.available
                 ? "Match counts aren't available: the kernel's rules don't line up with ufw's files. Reload the firewall to count again."
@@ -214,7 +246,12 @@ function firewallPage() {
             h("p", { class: "help" }, "Rules are checked from the lowest priority number up; the first enabled rule that matches decides; disabled rules are kept but not applied. Each rule becomes one or more ufw rules (labelled nsg:NAME), applied in that order. The default rules (65000 and up) are built into ufw.")),
         fw.foreign.length ? panel("Other ufw rules",
             h("p", {}, `${fw.foreign.length} ufw rule${fw.foreign.length === 1 ? " was" : "s were"} made outside this page. They're kept, and checked after the security rules.`),
-            h("table", { class: "grid ports-table foreign" }, h("tbody", {}, fw.foreign.map(r => h("tr", {},
+            fw.foreign.length > 1 || otherPickedCount ? h("div", { class: "toolbar" },
+                h("label", { class: "check" }, pickAll(otherPicked(), otherKeys, "Select all other ufw rules"), " Select all"),
+                h("span", { class: "spacer" }),
+                otherPickedCount ? button(`Delete selected (${otherPickedCount})`, () => void deleteSelectedOther(fw), { kind: "danger", disabled: state.fwWorking }) : null) : null,
+            h("table", { class: "grid ports-table foreign" }, h("tbody", {}, fw.foreign.map(r => h("tr", { class: otherPicked().has(r.spec) ? "picked" : "" },
+                h("td", { class: "sel" }, pickBox(otherPicked(), r.spec, `Select ufw ${r.spec}`)),
                 h("td", { class: "mono" }, `ufw ${r.spec}`), h("td", {}, r.route ? h("span", { class: "sub" }, "Routed (forwarding)") : r.fromApp ? h("span", { class: "sub" }, "Uses an application profile as the source") : ""),
                 h("td", { class: "act" }, h("div", { class: "row-actions" },
                     button("Edit", () => otherRuleEditor(r), { disabled: state.fwWorking }),

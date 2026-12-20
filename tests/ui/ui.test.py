@@ -343,6 +343,19 @@ with tempfile.TemporaryDirectory() as folder:
         page.click(".fw-pending button:text-is('Keep changes')")
         page.wait_for_selector(".fw-pending", state="detached", timeout=10000)
         assert any(c["c"] == "firewall-confirm" for c in changes(page))
+        # Delete selected: tick two security rules, then one other ufw rule.
+        assert page.locator(".fw-toolbar button:has-text('Delete selected')").count() == 0
+        page.check(".fw-table input[aria-label='Select ssh']")
+        page.check(".fw-table input[aria-label='Select Limit-2222-tcp']")
+        page.locator(".fw-toolbar button:has-text('Delete selected (2)')").click()
+        page.wait_for_function("(window.changes || []).some(c => c.c === 'firewall-rules' && c.req.op === 'delete' && (c.req.names || []).join() === 'ssh,Limit-2222-tcp')", timeout=10000)
+        assert page.evaluate("window.confirmed.includes('Delete 2 rules')")
+        page.check(".fw-table input[aria-label='Select all inbound rules shown']")
+        assert page.locator(".fw-toolbar button:has-text('Delete selected (3)')").count() == 1
+        page.uncheck(".fw-table input[aria-label='Select all inbound rules shown']")
+        page.check(".foreign input[aria-label='Select ufw route allow in on wg0 out on eth0']")
+        page.locator(".panel button:has-text('Delete selected (1)')").click()
+        page.wait_for_function("(window.changes || []).some(c => c.c === 'firewall-rules' && c.req.op === 'delete-other' && (c.req.specs || []).join() === 'route allow in on wg0 out on eth0')", timeout=10000)
         assert page.is_checked("input[aria-label='Confirm changes']")
         # A ufw rule made elsewhere is edited as its command.
         page.click(".foreign tr:has-text('route allow in on wg0') button:text-is('Edit')")
