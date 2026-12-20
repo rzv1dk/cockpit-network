@@ -45,7 +45,7 @@ Every change made in Network (firewall rules, forwarding, proxies, Tailscale), w
 Rules that send traffic arriving on a port somewhere else:
 
 - **Redirect** to another port on this server, such as 80 and 443 to Cockpit's 9090, so Cockpit works without `:9090`. A redirect also covers connections the server makes to itself.
-- **Forward** to another machine, such as port 2222 to a NAS's SSH. Forwarding turns on IP forwarding (`/etc/sysctl.d/60-cockpit-network-forwarding.conf`), masquerades the traffic so replies come back this way, and adds a routed ufw rule so the firewall lets it through. It doesn't open the incoming port: add an inbound security rule if the firewall blocks it.
+- **Forward** to another machine, such as port 2222 to a NAS's SSH. Forwarding turns on IP forwarding (`/etc/sysctl.d/60-cockpit-network-forwarding.conf`), masquerades the traffic so replies come back this way, and adds a routed ufw rule so the firewall lets it through, for the rule's interface and allowed sources only. Inbound security rules don't apply to forwarded traffic, so use the allowed sources to limit who can reach the other machine. A Redirect is checked by the inbound security rules for the port it redirects to.
 
 Each rule has TCP, UDP or both, an optional interface, and optional allowed sources (addresses or ranges). Rules can be edited, enabled, disabled and deleted. The page warns when a program already listens on the incoming port, and refuses Cockpit's own port and two rules for the same port. The rules are one nftables table (`inet cockpit_network`) loaded at start-up by `cockpit-network-forwarding.service`; they are kept in `/etc/cockpit-network/forwarding.json`. Settings' standard web ports redirect becomes two Redirect rules, Web-HTTP-to-Cockpit and Web-HTTPS-to-Cockpit, the first time Network is installed or opened.
 
@@ -64,10 +64,6 @@ Each rule has TCP, UDP or both, an optional interface, and optional allowed sour
   - **Options**: use routes from other devices, use Tailscale DNS, Tailscale SSH, offer this server as an exit node, and block incoming connections (shields up).
   - **Exit node**: choose a device to send this server's internet traffic through, and whether to keep reaching the local network meanwhile.
   - **Name and shared networks**: the name other devices see, and the local networks (subnet routes) to share. Your tailnet's admin console may need to approve exit nodes and routes.
-
-- **Auth key** (on Tailscale → Options): log in, or log in again before the login expires or to move to another tailnet, with an auth key from the admin console (Settings → Keys), optionally with a device name. It shows when this server's login expires and warns two weeks before. The key is passed to `tailscale login` through a root-only temporary file that is deleted straight away; it never appears on a command line, in a log or in the change record. **About** shows the versions, this device, the tailnet and the login expiry.
-
-Reading status needs no administrative access; connecting, logging in or out and changing options do. If you reach Cockpit over a Tailscale address, disconnecting or logging out ends that session.
 
 - **Auth key** (on Tailscale → Options): log in, or log in again before the login expires or to move to another tailnet, with an auth key from the admin console (Settings → Keys), optionally with a device name. It shows when this server's login expires and warns two weeks before. The key is passed to `tailscale login` through a root-only temporary file that is deleted straight away; it never appears on a command line, in a log or in the change record. **About** shows the versions, this device, the tailnet and the login expiry.
 

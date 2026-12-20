@@ -353,7 +353,7 @@ PAGES.forwarding = () => {
     const anyForward = f.rules.some(r => r.enabled !== false && r.kind === "forward");
     return [head,
         !f.nft ? note("bad", "nftables (the nft command) isn't installed, so port forwarding can't work.") : null,
-        anyForward && f.ufw ? note("info", "Forwarded traffic is allowed through the firewall with a routed ufw rule for each Forward rule (labelled cockpit-network:NAME). Port forwarding doesn't open the incoming port itself: add an inbound security rule on the Firewall page if the firewall blocks it.") : null,
+        anyForward && f.ufw ? note("info", "Forwarded traffic is allowed through the firewall with a routed ufw rule for each Forward rule (labelled cockpit-network:NAME), for its interface and allowed sources only. Inbound security rules don't apply to forwarded traffic, so use Allowed sources to limit who can reach the other machine. A Redirect is checked by the inbound security rules for the port it redirects to.") : null,
         panel("Rules",
             h("div", { class: "toolbar" }, h("span", { class: "spacer" }), button("Add", () => fwdEditor(f, null), { kind: "primary", disabled: busy })),
             f.rules.length ? h("table", { class: "grid fwd-table" },
