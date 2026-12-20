@@ -111,8 +111,6 @@ fails(lambda: m.fwd_rule_clean({"name": "z", "kind": "forward", "proto": "tcp", 
 fails(lambda: m.fwd_rule_clean({"name": "z", "kind": "forward", "proto": "tcp", "port": 84, "toHost": "2001:db8::5", "sources": {"a": 1}}, []), "Allowed sources")
 fails(lambda: m.web_clean({"name": "z", "site": "z.example.com", "upstream": "http://[fe80::1%x}{$HOME} b]:80", "tls": "auto"}, []), "Send to")
 fails(lambda: m.web_clean({"name": "z", "site": "z.example.com", "upstream": "http://127.0.0.1:99999", "tls": "auto"}, []), "Send to")
-fails(lambda: m.nsg_endpoint({"kind": "ip", "addresses": ["fe80::1%eth0"]}, "Source"), "isn't an IP address")
-fails(lambda: m.nsg_endpoint({"kind": "ip", "addresses": [5]}, "Source"), "isn't an IP address")
 assert m.web_clean({"name": "z", "site": "z.example.com", "upstream": "https://[2001:DB8::5]:8443", "tls": "auto"}, [])["upstream"] == \
     "https://[2001:db8::5]:8443"
 # socat runs sandboxed: no capabilities beyond binding a low port.
@@ -144,40 +142,7 @@ finally:
     m.ufw_added, m.ufw, m.ufw_delete_spec, m.shutil.which = real
 print("Address zones, socat sandbox and routed rules for Forward tests passed.")
 
-# Deleting several rules at once: security rules in one apply; other ufw rules each checked before any is deleted.
-saved = {k: getattr(m, k) for k in ("nsg_data", "firewall_status", "nsg_apply", "save_nsg", "log_change", "ufw_added", "ufw_delete_spec", "nsg_expand")}
-data = {"rules": [{"name": n, "direction": "inbound", "priority": p} for n, p in (("ssh", 100), ("Web", 110), ("Old", 120))]}
-applied, saved_rules, logged, gone = [], [], [], []
-m.shutil.which = lambda name: "/usr/sbin/" + name
-m.nsg_data = lambda: {"rules": list(data["rules"])}
-m.firewall_status = lambda: {"active": False, "defaults": {}, "cockpitPort": 9090, "foreign": []}
-m.nsg_apply = lambda new, old, keep=None: applied.append([r["name"] for r in new]) or []
-m.save_nsg = lambda d: saved_rules.append([r["name"] for r in d["rules"]])
-m.log_change = lambda *a, **k: logged.append(a[0])
-m.ufw_added = lambda: ["allow 8080/tcp", "deny from 203.0.113.9", "allow 22/tcp comment 'nsg:ssh'"]
-m.ufw_delete_spec = gone.append
-m.nsg_expand = lambda r: []
-try:
-    result = m.nsg_change({"op": "delete", "names": ["Web", "Old"]})
-    assert applied == [["ssh"]] and saved_rules == [["ssh"]] and result["changed"] == "deleted 2 rules: Web, Old", (applied, result)
-    m.nsg_change({"op": "delete", "name": "ssh"})  # one rule, as before
-    assert applied[-1] == ["Web", "Old"]
-    for request in ({"op": "delete", "names": ["Web", "Gone"]}, {"op": "delete", "names": []}, {"op": "delete", "names": "Web"}):
-        fails(lambda r=request: m.nsg_change(r), "")
-    assert len(applied) == 2, "a refused request applies nothing"
-    result = m.nsg_change({"op": "delete-other", "specs": ["allow 8080/tcp", "deny from 203.0.113.9"]})
-    assert gone == ["allow 8080/tcp", "deny from 203.0.113.9"] and result["changed"] == "deleted 2 ufw rules" and "deleted 2 ufw rules" in logged
-    gone.clear()
-    for request in ({"op": "delete-other", "specs": ["allow 8080/tcp", "allow 9999/tcp"]}, {"op": "delete-other", "specs": ["allow 22/tcp comment 'nsg:ssh'"]},
-                    {"op": "delete-other", "specs": ["allow 8080/tcp", "allow 8080/tcp"]}):
-        fails(lambda r=request: m.nsg_change(r), "Reload the list")
-    assert not gone, "nothing is deleted when one of them can't be"
-finally:
-    for k, v in saved.items():
-        setattr(m, k, v)
-print("Delete selected: several security rules in one change, several other ufw rules checked first tests passed.")
-
-# Firewall: ufw rules read back, security rules expanded into ufw commands, and the lockout check.
+# Firewall (shown read-only): ufw rules read back, and the lockout check.
 rule = m.ufw_rule_parse("ufw allow in on eth0 from 10.0.0.0/8 port 1000:2000 to any port 9090 proto tcp comment 'nsg:Web'")
 assert (rule["action"], rule["iface"], rule["from"], rule["fromPort"], rule["port"], rule["proto"], rule["comment"]) == \
     ("allow", "eth0", "10.0.0.0/8", "1000:2000", "9090", "tcp", "nsg:Web"), rule
@@ -185,13 +150,6 @@ assert m.ufw_rule_parse("ufw allow 22/tcp")["port"] == "22" and m.ufw_rule_parse
 assert m.ufw_rule_parse("ufw route allow in on wg0 out on eth0")["route"] and m.ufw_rule_parse("echo hi") is None
 m.ufw_defaults = lambda: {"incoming": "deny", "outgoing": "allow", "routed": "deny", "ipv6": True, "logging": "low"}
 m.local_networks = lambda: ["192.0.2.0/24"]
-web = {"name": "Web", "priority": 100, "direction": "inbound", "action": "allow", "protocol": "any", "iface": "", "enabled": True,
-       "source": {"kind": "tag", "tag": "Tailscale"}, "sourcePorts": "*", "destination": {"kind": "ip", "addresses": ["192.0.2.10"]},
-       "destinationPorts": "80,8000-8100"}
-commands = m.nsg_expand(web) if Path("/proc/sys/net/ipv6").exists() else []
-if commands:
-    assert commands == [["allow", "in", "from", "100.64.0.0/10", "to", "192.0.2.10", "port", "80,8000:8100", "proto", "tcp", "comment", "nsg:Web"],
-                        ["allow", "in", "from", "100.64.0.0/10", "to", "192.0.2.10", "port", "80,8000:8100", "proto", "udp", "comment", "nsg:Web"]], commands
 rules = [{"name": "SSH", "priority": 100, "direction": "inbound", "action": "allow", "protocol": "tcp", "iface": "",
           "source": {"kind": "any"}, "sourcePorts": "*", "destination": {"kind": "any"}, "destinationPorts": "22"}]
 d = m.ufw_defaults()
@@ -202,96 +160,51 @@ assert m.nsg_lockout(rules + [{**cockpit, "enabled": False}], d, 9090), "a disab
 deny_all = {**rules[0], "name": "DenyAll", "priority": 150, "action": "deny", "protocol": "any", "destinationPorts": "*"}
 assert m.nsg_lockout(rules + [deny_all, cockpit], d, 9090), "a deny for everyone before the allow locks out"
 assert not m.nsg_lockout([], {**d, "incoming": "allow"}, 9090)
-for bad in ({"destinationPorts": "70000"}, {"destinationPorts": "90-80"}, {"priority": 99}, {"name": "bad name"},
-            {"source": {"kind": "tag", "tag": "Internet"}}, {"action": "maybe"}):
-    try:
-        m.nsg_rule_clean({**rules[0], "name": "X", "priority": 300, **bad}, rules)
-    except RuntimeError:
-        pass
-    else:
-        raise AssertionError(f"{bad} should be refused")
-print("Firewall rule parsing, expansion and lockout tests passed.")
+print("Firewall rule parsing and lockout tests passed.")
 
-# Editing a ufw rule made outside the page: the text is checked word by word, then by ufw's dry run.
-from types import SimpleNamespace
-dry = []
-m.tool = lambda argv, timeout=60: dry.append(argv) or SimpleNamespace(returncode=0, stdout="", stderr="")
-assert m.ufw_spec_clean("sudo ufw allow in on eth0 to any port 8080 proto tcp comment 'Web app'") == \
-    "allow in on eth0 to any port 8080 proto tcp comment 'Web app'"
-assert dry[-1] == ["ufw", "--dry-run", "allow", "in", "on", "eth0", "to", "any", "port", "8080", "proto", "tcp", "comment", "Web app"]
-assert m.ufw_spec_clean("route allow in on wg0 out on eth0") == "route allow in on wg0 out on eth0"
-for text, message in [("", "Enter the ufw rule"), ("allow 22; reboot", "doesn't take"), ("delete allow 22", "Start with allow"),
-                      ("allow 80 comment 'nsg:x'", "managed here"), ("allow 80 comment 'a' extra", "comment last"),
-                      ("allow 80 comment", "comment last"), ("allow 'unterminated", "unmatched quote"), ("allow $(id)", "doesn't take"),
-                      ("allow --force 80", "doesn't take"), ("allow from -x to any", "doesn't take")]:
-    fails(lambda t=text: m.ufw_spec_clean(t), message)
-m.tool = lambda argv, timeout=60: SimpleNamespace(returncode=1, stdout="ERROR: Bad port '99999'", stderr="")
-fails(lambda: m.ufw_spec_clean("allow to any port 99999"), "ufw refused it: Bad port")
-print("ufw rule editing checks passed.")
-
-# Apply with rollback: a change made while the firewall is on is undone after 60 seconds unless it is kept.
+# The firewall is managed in Security now: Network reads Security's rules first, refuses changes, and only finishes a
+# change made before the move that is still waiting to be kept.
 import tempfile, time as _time
+from types import SimpleNamespace
 tmp = Path(tempfile.mkdtemp())
 m.ROLLBACK, m.UFW_DIR, m.UFW_DEFAULTS = tmp / "state/rollback", tmp / "etc/ufw", tmp / "etc/default/ufw"
 m.NSG_FILE, m.OPTIONS_FILE, m.ETC = tmp / "etc/cockpit-network/firewall.json", tmp / "etc/cockpit-network/firewall-options.json", tmp / "etc/cockpit-network"
+m.NSG_OLD_FILE, m.SECURITY_ETC = tmp / "etc/cockpit-settings/firewall.json", tmp / "etc/cockpit-security"
 m.ensure = lambda: m.ETC.mkdir(parents=True, exist_ok=True)
-m.UFW_DIR.mkdir(parents=True); m.UFW_DEFAULTS.parent.mkdir(parents=True); m.ensure()
-(m.UFW_DIR / "user.rules").write_text("before\n"); m.UFW_DEFAULTS.write_text("IPV6=yes\n"); m.NSG_FILE.write_text('{"rules": []}')
-fw = {"active": True}
-calls, logged = [], []
+assert m.nsg_data() == {"rules": []}, "no rules anywhere"
+m.NSG_OLD_FILE.parent.mkdir(parents=True); m.NSG_OLD_FILE.write_text('{"rules": [{"name": "old"}]}')
+assert m.nsg_data()["rules"][0]["name"] == "old" and not m.NSG_FILE.exists(), "Settings' copy is read, never copied"
+m.ensure(); m.NSG_FILE.write_text('{"rules": [{"name": "network"}]}')
+assert m.nsg_data()["rules"][0]["name"] == "network"
+m.SECURITY_ETC.mkdir(parents=True); (m.SECURITY_ETC / "firewall.json").write_text('{"rules": [{"name": "security"}]}')
+(m.SECURITY_ETC / "firewall-options.json").write_text('{"confirmChanges": false}')
+assert m.nsg_data()["rules"][0]["name"] == "security" and m.firewall_options() == {"confirmChanges": False}
+m.fwd_migrate = lambda: False
+assert m.migrate() == {"done": []}
+real_geteuid = m.os.geteuid
+m.os.geteuid = lambda: 0
+for command in ("firewall-rules", "firewall-enable", "firewall-settings", "firewall-disable", "firewall-install", "firewall-counters-reset"):
+    fails(lambda c=command: m.main([c]), "managed in Security")
+m.os.geteuid = real_geteuid
+# A change made with Network 1.7 and not yet kept can still be kept or undone here.
+m.UFW_DIR.mkdir(parents=True); m.UFW_DEFAULTS.parent.mkdir(parents=True)
+(m.UFW_DIR / "user.rules").write_text("after\n"); m.UFW_DEFAULTS.write_text("IPV6=yes\n")
+m.ROLLBACK.mkdir(parents=True)
+(m.ROLLBACK / "ufw").mkdir(); (m.ROLLBACK / "ufw" / "user.rules").write_text("before\n")
+fw, calls, logged = {"active": True}, [], []
 m.has_systemd = lambda: True
 m.ufw_active = lambda: fw["active"]
 m.tool = lambda argv, timeout=60: calls.append(argv) or SimpleNamespace(returncode=0, stdout="", stderr="")
 m.ufw = lambda *a, timeout=120: calls.append(["ufw", *a]) or "Firewall is active"
 m.log_change = lambda action, details, area="Network": logged.append(action)
-
-
-def change():
-    (m.UFW_DIR / "user.rules").write_text("after\n")
-    m.NSG_FILE.write_text('{"rules": [1]}')
-    return {"changed": "saved"}
-
-
-result = m.with_rollback("firewall-rules save", change)
-assert result["pending"]["seconds"] in (59, 60) and result["pending"]["changes"] == ["firewall-rules save"], result
-timer = next(c for c in calls if c[0] == "systemd-run")
-assert "--on-active=60s" in timer and timer[-3:] == [m.RUNNER, "firewall-revert", "timeout"], timer
+pending = {"expires": int(_time.time()) + 30, "changes": ["firewall-rules save"], "wasActive": True}
+(m.ROLLBACK / "pending.json").write_text(json.dumps(pending))
 assert m.rollback_pending()["changes"] == ["firewall-rules save"]
-# A second change keeps the first copy and restarts the countdown.
-m.with_rollback("firewall-settings", lambda: {"changed": []})
-assert m.rollback_pending()["changes"] == ["firewall-rules save", "firewall-settings"]
-# The countdown firing early (an old timer) does nothing; firing on time undoes everything.
-assert m.firewall_revert("timeout") == {"reverted": False}
-info = json.loads((m.ROLLBACK / "pending.json").read_text()); info["expires"] = int(_time.time()) - 1
-(m.ROLLBACK / "pending.json").write_text(json.dumps(info))
-calls.clear()
-assert m.firewall_revert("timeout") == {"reverted": True}
-assert (m.UFW_DIR / "user.rules").read_text() == "before\n" and m.NSG_FILE.read_text() == '{"rules": []}'
-assert ["ufw", "--force", "enable"] in calls and m.rollback_pending() is None and "not kept" in logged[-1], (calls, logged)
-# Kept: the copy is dropped and the change stays.
-m.with_rollback("firewall-rules toggle", change)
+assert m.firewall_revert("timeout") == {"reverted": False}, "an early timer does nothing"
 assert m.firewall_confirm() == {"kept": True} and m.rollback_pending() is None and (m.UFW_DIR / "user.rules").read_text() == "after\n"
 assert ["systemctl", "stop", f"{m.ROLLBACK_UNIT}.timer"] in calls and logged[-1] == "changes kept"
-# Turning it on from off and asking to undo it at once turns it off again.
-fw["active"] = False
-(m.UFW_DIR / "user.rules").write_text("before\n")
-def turn_on():
-    fw["active"] = True
-    return {"active": True, "added": []}
-assert m.with_rollback("firewall-enable", turn_on)["pending"]
-calls.clear()
-assert m.firewall_revert() == {"reverted": True} and ["ufw", "disable"] in calls
-# Nothing to undo: while the firewall is off, with confirmation turned off, or when the change fails.
-fw["active"] = False
-assert "pending" not in m.with_rollback("firewall-rules save", change) and m.rollback_pending() is None
-fw["active"] = True
-def broken():
-    raise RuntimeError("ufw refused")
-fails(lambda: m.with_rollback("firewall-rules save", broken), "ufw refused")
-assert m.rollback_pending() is None
-m.save_json(m.OPTIONS_FILE, {"confirmChanges": False})
-assert "pending" not in m.with_rollback("firewall-rules save", change) and m.rollback_pending() is None
-print("Firewall apply-with-rollback tests passed.")
+print("Firewall moved to Security: rules read from Security first, changes refused, a waiting change kept tests passed.")
+
 
 print("Port forwarding, Caddy and socat validation and generated config tests passed.")
 

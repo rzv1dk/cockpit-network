@@ -1,12 +1,11 @@
 # Network for Cockpit
 
-A [Cockpit](https://cockpit-project.org/) page for a server's network: what it is connected to and how much it uses, the firewall, port forwarding, proxies that publish services by name or port, and [Tailscale](https://tailscale.com/). It uses the same layout as the other plugins in the collection (Updates, Scheduled Tasks, Webhooks, Storage Console, Cloud Sync and Media Manager), and appears under **System** in Cockpit's menu as **Network**. It replaces the retired Tailscale plugin (`cockpit-tailscale`), and took over the Firewall page and the standard web ports redirect from Updates (then called Settings).
+A [Cockpit](https://cockpit-project.org/) page for a server's network: what it is connected to and how much it uses, a read-only view of the firewall, port forwarding, proxies that publish services by name or port, and [Tailscale](https://tailscale.com/). It uses the same layout as the other plugins in the collection (Updates, Security, Scheduled Tasks, Webhooks, Storage Console, Cloud Sync and Media Manager), and appears under **System** in Cockpit's menu as **Network**. It replaces the retired Tailscale plugin (`cockpit-tailscale`), and took over the standard web ports redirect from Updates (then called Settings). The firewall, which it managed from 1.0 to 1.7, is managed in [Security](https://github.com/rzv1dk/cockpit-security) from Network 1.8.0.
 
 ## Shared with the other plugins
 
 - **Version and one-click update in the title bar.** Next to the version number, the title bar shows whether it is the newest on GitHub (the latest release, or the main branch when that is newer). When it isn't, **Update to vX.Y.Z** installs it, with the progress in a dialog, then **Reload to finish update**. The check is kept for an hour. One-click updates need [Updates](https://github.com/rzv1dk/cockpit-updates), which installs the collection's installer.
 - **Keep logs.** Every change is recorded, with who made it, in `/var/log/cockpit-network`. On the Logs page, choose how long records are kept (7 days to a year, or forever; 90 days unless changed): older ones are deleted automatically. **Clear logs** deletes them all now and keeps one record saying who cleared them.
-- **Export and import:** the firewall's rules, on the Firewall page.
 
 ## Pages
 
@@ -20,7 +19,7 @@ Every change made in Network (firewall rules, forwarding, proxies, Tailscale), w
 
 ### Settings
 
-**Alerts** links to Updates' Notifications, which can tell you when the firewall is turned off. **About** shows the versions and where Network keeps its settings, state and change records.
+**Alerts** links to Updates' Notifications, with the other plugins' alerts. **About** shows the versions and where Network keeps its settings, state and change records.
 
 ### Usage
 
@@ -28,17 +27,11 @@ Every change made in Network (firewall rules, forwarding, proxies, Tailscale), w
 
 ### Firewall
 
-**Firewall** manages ufw (Ubuntu's Uncomplicated Firewall) the way an Azure network security group works. It offers to install ufw if it's missing, and warns if firewalld is also running.
+**Firewall** shows ufw (Ubuntu's Uncomplicated Firewall) read only: whether it is on, the inbound and outbound security rules with their match counts, ufw's default rules, ufw rules made elsewhere, the programs accepting connections and whether the firewall lets them in, and recently blocked connections. Nothing on it changes the firewall: **Manage in Security** opens [Security](https://github.com/rzv1dk/cockpit-security) > Firewall, where rules are added, edited, deleted, imported and exported and the firewall is turned on or off (**Install Security** opens Updates > Plugins when it isn't installed).
 
-- **Matches**: each security rule shows how many new connections it has decided, from the kernel's own counters (packets of a connection that's already allowed pass before the rules, so they aren't counted again). Counting starts again when the server restarts, when the firewall changes (ufw reloads its rules), or with **Reset counts**. ufw's built-in default rules aren't counted.
-
-- **Inbound and outbound security rules**, each with a priority (100 to 4096; lower is checked first, and the first matching rule decides), a name, source (Any, IP addresses or CIDR ranges, or a service tag: Tailscale, private networks, or the server's local network), source ports, destination, destination ports (such as 443, 80,443 or 8000-8100), protocol (Any, TCP or UDP), action (Allow or Deny), an optional interface and a description. **Service** fills in common ports (SSH, HTTPS, Cockpit, Plex, Emby and more). Actions are Allow, Deny, Reject (refuse at once) and Limit (allow, but block an address after 6 connections in 30 seconds), and a rule can log new connections or all packets. Rules can be edited, deleted, and **enabled or disabled**: a disabled rule is kept but not applied. **Delete selected** deletes several at once: tick their boxes (or the one in the heading for every rule shown), and they go in one change with one 60-second undo. Other ufw rules have their own boxes and **Delete selected** too.
-- **Default rules** are shown below them, as in Azure: loopback, replies to allowed connections, ICMP, and rule 65500, the default for everything else (DenyAllInBound and AllowAllOutBound unless changed under Settings).
-- Each security rule becomes one or more ufw rules labelled `nsg:NAME`, applied in priority order. ufw rules made elsewhere are kept and checked after them, and **Import as security rules** turns them into security rules keeping their action, logging and order (application profiles become their ports); routed (forwarding) rules stay as ufw rules, where they can be **edited** as their ufw command (checked with `ufw --dry-run`, then the old rule is replaced in the same place, or put back if ufw refuses) or deleted; the routed rules Port forwarding adds (labelled `cockpit-network:NAME`) are managed there and not listed. A change only redoes the ufw rules from the first one that differs, so edits are quick even with many rules, and if ufw refuses a rule, the previous rules are put back. The rules are kept in `/etc/cockpit-network/firewall.json` (moved from Settings' `/etc/cockpit-settings/firewall.json` the first time).
-- **Lockout protection**: turning the firewall on offers to add rules that keep Cockpit's port and SSH reachable, and any change that would leave no inbound rule allowing Cockpit's port asks for confirmation first.
-- **Export** downloads the rules and default settings as JSON. **Import** reads such a file from any server, or Azure NSG rules (`az network nsg rule list -o json`, an NSG's JSON or an ARM template), shows a preview, and adds to or replaces the rules. Azure's `Internet` and `*` become Any, `VirtualNetwork` becomes the local network tag, and rules ufw can't express (ICMP, Azure-only service tags, application security groups) are listed and left out.
-- **Open ports on this server** lists the programs accepting connections and whether the firewall lets them in, with **Add inbound rule** for each. **Recently blocked** shows the last blocked connections from the kernel log. **Settings** sets the default inbound, outbound and routed policies and the logging level. Docker publishes container ports around ufw, so its rules don't cover them.
-- Every change is recorded in Settings' **Logs**. Removing Network leaves ufw and its rules as they are.
+- **Moved to Security.** Network 1.0 to 1.7 managed the firewall. Security 0.3.0 copies Network's rules and settings (`/etc/cockpit-network/firewall.json` and `firewall-options.json`) the first time it runs and renames Network's copies to `*.moved-to-security`; ufw's own rules are not touched, so nothing changes on the server. Network reads Security's copy, or its own until Security is installed.
+- A firewall change made with Network 1.7 that is still waiting to be kept when Network is updated can be kept or undone here, and is undone after 60 seconds as before.
+- Port forwarding still adds its own routed ufw rules (labelled `cockpit-network:NAME`); Security leaves those to Network.
 
 ### Port forwarding
 
@@ -85,7 +78,7 @@ It uses the installer shared by all the plugins, asks for `sudo`, installs the p
 
 ## Tests
 
-`node tests/tailscale.test.js` checks how Tailscale's output is read and that only checked values reach the `tailscale` command, including Serve and Funnel. `python3 tests/runner.test.py` checks the helper's validation and the configuration it writes (nftables rules, the Caddyfile, socat services and ufw rules) without changing anything. `python3 tests/ui/ui.test.py` opens every page in headless Chrome against sample data and checks what each button sends (needs `pip install playwright` and Google Chrome; `UI_SHOTS=folder` saves screenshots). The release workflow runs all three.
+`node tests/tailscale.test.js` checks how Tailscale's output is read and that only checked values reach the `tailscale` command, including Serve and Funnel. `python3 tests/runner.test.py` checks the helper's validation and the configuration it writes (nftables rules, the Caddyfile, socat services and routed ufw rules), how the firewall is read (Security's rules first) and that changes to it are refused, without changing anything. `python3 tests/ui/ui.test.py` opens every page in headless Chrome against sample data and checks what each button sends, and that the Firewall page has no buttons that change the firewall (needs `pip install playwright` and Google Chrome; `UI_SHOTS=folder` saves screenshots). The release workflow runs all three.
 
 ## Releases
 

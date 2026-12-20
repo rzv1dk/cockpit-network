@@ -224,7 +224,7 @@ function forgetData() {
         serveLoaded: false, checks: null, rates: {}, counters: null, fw: null });
     S.err = {};
 }
-const lockedView = () => Kit.lockScreen("Network", "shows and changes this server's network, firewall, forwarding, proxies and Tailscale");
+const lockedView = () => Kit.lockScreen("Network", "shows and changes this server's network, forwarding, proxies and Tailscale, and shows its firewall");
 function render() {
     const active = document.activeElement;
     const fk = active?.dataset?.fk, pos = active?.selectionStart;

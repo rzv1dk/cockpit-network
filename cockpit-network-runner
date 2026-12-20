@@ -20,7 +20,7 @@ import urllib.parse
 import uuid
 from pathlib import Path
 
-VERSION = "1.7.4"
+VERSION = "1.8.0"
 RUNNER = "/usr/local/sbin/cockpit-network-runner"
 ETC = Path("/etc/cockpit-network")
 STATE = Path("/var/lib/cockpit-network")
@@ -215,9 +215,7 @@ def network_choices():
 
 UFW_ACTIONS = ("allow", "deny", "reject", "limit")
 UFW_LOGGING = ("off", "low", "medium", "high", "full")
-PORT_RE = re.compile(r"\d{1,5}(:\d{1,5})?(,\d{1,5}(:\d{1,5})?){0,14}")
 APP_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._+-]{0,63}")
-UFW_COMMENT_RE = re.compile(r"[^'\"\\\x00-\x1f]{0,100}")
 
 
 def ufw(*args, timeout=120):
@@ -403,6 +401,7 @@ def firewall_blocked(limit=40):
 def firewall_status():
     installed = bool(shutil.which("ufw"))
     result = {"installed": installed, "canInstall": bool(shutil.which("apt-get")), "timezone": server_timezone(),
+              "security": SECURITY_RUNNER.exists(),
               "firewalld": has_systemd() and systemctl("is-active", "firewalld.service") == "active",
               "cockpitPort": cockpit_port(), "interfaces": [c["interface"] for c in network_choices()]}
     if not installed:
@@ -523,153 +522,25 @@ def rule_counters():
     return {"available": ok, "since": max(starts), "hits": hits}
 
 
-def counters_reset():
-    for save_tool, ipt in (("iptables-save", "iptables"), ("ip6tables-save", "ip6tables")):
-        if shutil.which(ipt):
-            for chain in COUNTER_CHAINS:
-                tool([ipt, "-Z", chain], timeout=20)
-    ensure()
-    COUNTERS_FILE.write_text(json.dumps({"reset": time.time()}))
-    return rule_counters()
-
-
-def ufw_rule_argv(request):
-    """A rule from the page's form, checked, as ufw's full syntax."""
-    action = request.get("action")
-    if action not in UFW_ACTIONS:
-        raise RuntimeError("Choose Allow, Deny, Reject or Limit.")
-    direction = request.get("direction", "in")
-    if direction not in ("in", "out"):
-        raise RuntimeError("Choose incoming or outgoing.")
-    route = request.get("route") is True
-    argv = (["route"] if route else []) + [action, direction]
-    iface = request.get("iface") or ""
-    if iface:
-        if iface not in [c["interface"] for c in network_choices()]:
-            raise RuntimeError(f"{iface} isn't a network interface on this server.")
-        argv += ["on", iface]
-    if request.get("log") in ("log", "log-all"):
-        argv.insert(len(argv) - (2 if iface else 0), request["log"])
-    addresses = {}
-    for key, label in (("from", "From"), ("to", "To")):
-        value = (request.get(key) or "any").strip()
-        if value != "any":
-            try:
-                value = ip_text(value, network="/" in value)
-            except ValueError:
-                raise RuntimeError(f"{label} must be Anywhere, an address such as 192.0.2.10, or a network such as 192.0.2.0/24.") from None
-        addresses[key] = value
-    versions = {ipaddress.ip_network(v, strict=False).version for v in addresses.values() if v != "any"}
-    if len(versions) > 1:
-        raise RuntimeError("From and To must both be IPv4 or both be IPv6.")
-    app, port, proto = request.get("app") or "", (request.get("port") or "").replace(" ", ""), request.get("proto") or "any"
-    from_port = (request.get("fromPort") or "").replace(" ", "")
-    if proto not in ("any", "tcp", "udp"):
-        raise RuntimeError("Choose TCP, UDP or both.")
-    for value, label in ((port, "port"), (from_port, "source port")):
-        if value and (not PORT_RE.fullmatch(value) or any(not 1 <= int(p) <= 65535 for p in re.split(r"[,:]", value))):
-            raise RuntimeError(f"The {label} is a number from 1 to 65535, a range such as 6000:6010, or a list such as 80,443.")
-        if value and re.search(r"[,:]", value) and proto == "any":
-            raise RuntimeError("Choose TCP or UDP for a port range or list.")
-    if app:
-        if app not in [a.strip() for a in tool(["ufw", "app", "list"], timeout=20).stdout.splitlines()[1:]]:
-            raise RuntimeError(f"There is no application profile called {app}.")
-        if port:
-            raise RuntimeError("Choose either an application or a port, not both.")
-    argv += ["from", addresses["from"]] + (["port", from_port] if from_port else [])
-    argv += ["to", addresses["to"]] + (["port", port] if port else []) + (["app", app] if app else [])
-    if proto != "any" and not app:
-        argv += ["proto", proto]
-    if not (port or app or from_port or addresses["from"] != "any" or addresses["to"] != "any" or iface):
-        raise RuntimeError("Choose a port, an application, an address or an interface, so the rule doesn't match everything.")
-    comment = (request.get("comment") or "").strip()
-    if not UFW_COMMENT_RE.fullmatch(comment):
-        raise RuntimeError("The comment is up to 100 characters, without quotes or backslashes.")
-    if comment:
-        argv += ["comment", comment]
-    return argv
-
-
 def describe_rule(argv):
     return " ".join(shlex.quote(a) for a in argv)
-
-
-def firewall_enable(request):
-    status = firewall_status()
-    keep = request.get("keep") or []
-    added = []
-    for name in keep:
-        port = status["cockpitPort"] if name == "cockpit" else status["sshPort"] if name == "ssh" else None
-        if port is None or status["access"].get(name):
-            continue
-        rules = nsg_data()["rules"]
-        taken = {r["priority"] for r in rules if r["direction"] == "inbound"}
-        priority = next(p for p in range(100, 4097, 10) if p not in taken)
-        label = "Cockpit" if name == "cockpit" else "SSH"
-        base, n, used = f"Allow-{label}", 2, {r["name"] for r in rules}
-        rule_name = base
-        while rule_name in used:
-            rule_name, n = f"{base}-{n}", n + 1
-        nsg_change({"op": "save", "rule": {"name": rule_name, "priority": priority, "direction": "inbound", "action": "allow",
-                                           "protocol": "tcp", "source": {"kind": "any"}, "sourcePorts": "*",
-                                           "destination": {"kind": "any"}, "destinationPorts": str(port),
-                                           "description": f"Keeps {label} reachable"}})
-        added.append(f"{rule_name} ({port}/tcp)")
-    status = firewall_status()
-    if status["lockout"] and request.get("acceptLockout") is not True:
-        raise RuntimeError(f"LOCKOUT: No inbound rule allows Cockpit's port {status['cockpitPort']}, so turning the firewall on would cut off Cockpit.")
-    out = ufw("--force", "enable")
-    log_change("turned on", area="Firewall", details=("Added before turning on: allow " + ", ".join(added) + "\n" if added else "") + out.strip())
-    return {"active": True, "added": added}
-
-
-def firewall_disable():
-    out = ufw("disable")
-    log_change("turned off", out.strip(), "Firewall")
-    return {"active": False}
-
-
-def firewall_settings(request):
-    status = firewall_status()
-    changes = []
-    for key, chain in (("incoming", "incoming"), ("outgoing", "outgoing"), ("routed", "routed")):
-        value = request.get(key)
-        if value is None or value == status["defaults"][key]:
-            continue
-        if value not in ("allow", "deny", "reject"):
-            raise RuntimeError("Choose allow, deny or reject.")
-        if key == "incoming" and value != "allow" and status["active"] and request.get("acceptLockout") is not True \
-                and nsg_lockout(nsg_data()["rules"], {**status["defaults"], "incoming": value}, status["cockpitPort"]) \
-                and not port_allowed(status["foreign"], status["cockpitPort"], "tcp"):
-            raise RuntimeError(f"LOCKOUT: No inbound rule allows Cockpit's port {status['cockpitPort']}, so this would cut off Cockpit.")
-        ufw("default", value, chain)
-        changes.append(f"default {value} {chain}")
-    confirm = request.get("confirmChanges")
-    if isinstance(confirm, bool) and confirm != firewall_options()["confirmChanges"]:
-        save_json(OPTIONS_FILE, {**read_json(OPTIONS_FILE, {}), "confirmChanges": confirm})
-        changes.append("confirm changes within 60 seconds: " + ("on" if confirm else "off"))
-    logging = request.get("logging")
-    if logging is not None and logging != status["defaults"]["logging"]:
-        if logging not in UFW_LOGGING:
-            raise RuntimeError("Choose a logging level from the list.")
-        ufw("logging", logging)
-        changes.append(f"logging {logging}")
-    if changes:
-        log_change("settings changed", "\n".join(c if c.startswith("confirm") else f"ufw {c}" for c in changes), "Firewall")
-    return {"changed": changes}
 
 
 # ---------- Apply with rollback: a firewall change is undone after 60 seconds unless it is kept ----------
 ROLLBACK = STATE / "rollback"
 ROLLBACK_UNIT = "cockpit-network-rollback"
-ROLLBACK_SECONDS = 60
 UFW_DIR = Path("/etc/ufw")
 UFW_DEFAULTS = Path("/etc/default/ufw")
 OPTIONS_FILE = ETC / "firewall-options.json"
+# The firewall is managed in Security from Network 1.8.0 (Security 0.3.0): Network only shows it, reading Security's
+# copy of the rules and settings when it has them.
+SECURITY_ETC = Path("/etc/cockpit-security")
+SECURITY_RUNNER = Path("/usr/local/sbin/cockpit-security-runner")
 
 
 def firewall_options():
-    options = read_json(OPTIONS_FILE, {})
+    source = SECURITY_ETC / "firewall-options.json"
+    options = read_json(source if source.is_file() else OPTIONS_FILE, {})
     return {"confirmChanges": options.get("confirmChanges", True) is not False}
 
 
@@ -681,58 +552,10 @@ def rollback_pending():
     return {"expires": int(info["expires"]), "seconds": max(0, int(info["expires"] - time.time())), "changes": info.get("changes", [])[-20:]}
 
 
-def rollback_begin(what):
-    """Before a firewall change: keep a copy of ufw's files and our rules (the first copy is kept if a change is already
-    waiting), and start, or restart, the 60-second countdown that puts them back."""
-    if not has_systemd() or not firewall_options()["confirmChanges"]:
-        return False
-    info = (read_json(ROLLBACK / "pending.json", {}) or None)
-    if not isinstance(info, dict):
-        if ROLLBACK.exists():
-            shutil.rmtree(ROLLBACK)
-        ROLLBACK.mkdir(parents=True, mode=0o700)
-        shutil.copytree(UFW_DIR, ROLLBACK / "ufw", symlinks=True)
-        if UFW_DEFAULTS.is_file():
-            shutil.copy2(UFW_DEFAULTS, ROLLBACK / "default-ufw")
-        if NSG_FILE.is_file():
-            shutil.copy2(NSG_FILE, ROLLBACK / "firewall.json")
-        info = {"active": ufw_active(), "changes": []}
-    info["changes"] = info.get("changes", []) + [what]
-    info["expires"] = int(time.time()) + ROLLBACK_SECONDS
-    write_json(ROLLBACK / "pending.json", info)
-    tool(["systemctl", "stop", f"{ROLLBACK_UNIT}.timer", f"{ROLLBACK_UNIT}.service"])
-    tool(["systemctl", "reset-failed", f"{ROLLBACK_UNIT}.timer", f"{ROLLBACK_UNIT}.service"])
-    done = tool(["systemd-run", f"--unit={ROLLBACK_UNIT}", f"--on-active={ROLLBACK_SECONDS}s", "--timer-property=AccuracySec=1s",
-                 "--description=Cockpit Network: undo firewall changes that weren't kept", RUNNER, "firewall-revert", "timeout"])
-    if done.returncode:
-        raise RuntimeError("Couldn't start the 60-second safety countdown, so nothing was changed: " + (done.stderr or done.stdout).strip())
-    return True
-
-
 def rollback_end():
     tool(["systemctl", "stop", f"{ROLLBACK_UNIT}.timer"])
     tool(["systemctl", "reset-failed", f"{ROLLBACK_UNIT}.timer", f"{ROLLBACK_UNIT}.service"])
     shutil.rmtree(ROLLBACK, ignore_errors=True)
-
-
-def with_rollback(name, change):
-    """Run a firewall change. When the firewall is on afterwards, it has to be kept within 60 seconds or it is undone,
-    so a change that cuts off this page puts itself back."""
-    started = False
-    if ufw_active() or name == "firewall-enable":
-        started = rollback_begin(name)
-    try:
-        result = change()
-    except Exception:
-        if started and len((rollback_pending() or {}).get("changes", [])) <= 1:
-            rollback_end()  # nothing was changed after all
-        raise
-    if started and not ufw_active():
-        rollback_end()  # the firewall is off: nothing can be cut off
-        started = False
-    if isinstance(result, dict) and started:
-        result["pending"] = rollback_pending()
-    return result
 
 
 def firewall_confirm():
@@ -766,23 +589,11 @@ def firewall_revert(why="asked"):
     return {"reverted": True}
 
 
-def firewall_install():
-    if shutil.which("ufw"):
-        return {"installed": True}
-    done = tool(["apt-get", "install", "-y", "ufw"], timeout=900)
-    if done.returncode:
-        raise RuntimeError((done.stderr or done.stdout).strip()[-600:] or "apt couldn't install ufw.")
-    log_change("ufw installed", done.stdout.strip()[-2000:], "Firewall")
-    return {"installed": True}
-
-
 # --- NSG-style security rules, applied as ufw rules in priority order ---
 
 NSG_FILE = ETC / "firewall.json"
 NSG_OLD_FILE = Path("/etc/cockpit-settings/firewall.json")  # before the firewall moved from Settings
 NSG_TAG = "nsg:"
-NSG_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}")
-NSG_PORTS_RE = re.compile(r"\*|\d{1,5}(-\d{1,5})?(,\d{1,5}(-\d{1,5})?){0,14}")
 SERVICE_TAGS = {
     "Tailscale": ["100.64.0.0/10", "fd7a:115c:a1e0::/48"],
     "PrivateNetworks": ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7"],
@@ -808,145 +619,19 @@ def local_networks():
     return nets
 
 
-def ipv6_firewall():
-    return ufw_defaults()["ipv6"] and Path("/proc/sys/net/ipv6").exists()
-
-
-def tag_addresses(tag):
-    addresses = local_networks() if tag == "LocalNetwork" else SERVICE_TAGS.get(tag, [])
-    if not ipv6_firewall():  # ufw refuses IPv6 rules where IPv6 is off
-        addresses = [a for a in addresses if ipaddress.ip_network(a, strict=False).version == 4]
-    return addresses
+def nsg_source():
+    """Where the security rules are: Security's copy, else Network's from before the move, else Settings' older one."""
+    return next((f for f in (SECURITY_ETC / "firewall.json", NSG_FILE, NSG_OLD_FILE) if f.is_file()), NSG_FILE)
 
 
 def nsg_data():
-    if not NSG_FILE.exists() and NSG_OLD_FILE.exists():  # carried over from Settings once
-        ensure()
-        shutil.copy2(NSG_OLD_FILE, NSG_FILE)
-        NSG_FILE.chmod(0o600)
+    """The security rules, read only: Network no longer changes them (Security does)."""
     try:
-        data = json.loads(NSG_FILE.read_text())
+        data = json.loads(nsg_source().read_text())
     except (OSError, ValueError):
         data = {}
     rules = data.get("rules") if isinstance(data, dict) and isinstance(data.get("rules"), list) else []
     return {"rules": [r for r in rules if isinstance(r, dict)]}
-
-
-def save_nsg(data):
-    NSG_FILE.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
-    temp = NSG_FILE.with_suffix(".tmp")
-    temp.write_text(json.dumps(data, indent=1))
-    temp.chmod(0o600)
-    temp.replace(NSG_FILE)
-
-
-def nsg_endpoint(value, label):
-    """{"kind": "any"|"tag"|"ip", "tag": ..., "addresses": [...]} checked; returns the clean form."""
-    value = value if isinstance(value, dict) else {}
-    kind = value.get("kind", "any")
-    if kind == "any":
-        return {"kind": "any"}
-    if kind == "tag":
-        if value.get("tag") not in (*SERVICE_TAGS, "LocalNetwork"):
-            raise RuntimeError(f"Choose a {label.lower()} service tag from the list.")
-        return {"kind": "tag", "tag": value["tag"]}
-    if kind == "ip":
-        raw = value.get("addresses") or []
-        if isinstance(raw, str):
-            raw = re.split(r"[\s,]+", raw)
-        clean = []
-        for item in [r for r in raw if r][:20]:
-            try:
-                clean.append(ip_text(item, network="/" in str(item)))
-            except ValueError:
-                raise RuntimeError(f"{label}: {item} isn't an IP address or CIDR range (such as 192.0.2.0/24).") from None
-        if not clean:
-            raise RuntimeError(f"Enter the {label.lower()} IP addresses or CIDR ranges.")
-        if not ipv6_firewall() and any(ipaddress.ip_network(a, strict=False).version == 6 for a in clean):
-            raise RuntimeError(f"{label}: IPv6 is off on this server (or in ufw), so IPv6 addresses can't be used.")
-        return {"kind": "ip", "addresses": clean}
-    raise RuntimeError(f"Choose Any, IP addresses or a service tag for the {label.lower()}.")
-
-
-def nsg_ports(value, label):
-    value = (value or "*").replace(" ", "")
-    if not NSG_PORTS_RE.fullmatch(value) or (value != "*" and any(not 1 <= int(p) <= 65535 for p in re.split(r"[,-]", value))):
-        raise RuntimeError(f"{label}: * for any, a port such as 443, a range such as 8000-8100, or a list such as 80,443.")
-    for part in value.split(","):
-        low, _, high = part.partition("-")
-        if high and int(high) < int(low):
-            raise RuntimeError(f"{label}: a range goes from the lower port to the higher one.")
-    return value
-
-
-def nsg_rule_clean(request, rules, old_name=None):
-    name = request.get("name")
-    if not isinstance(name, str) or not NSG_NAME_RE.fullmatch(name):
-        raise RuntimeError("The name starts with a letter or number and uses letters, numbers, _ . and - (up to 80).")
-    if any(r["name"] == name for r in rules if r["name"] != old_name):
-        raise RuntimeError(f"A rule called {name} already exists.")
-    direction = request.get("direction")
-    if direction not in ("inbound", "outbound"):
-        raise RuntimeError("Choose inbound or outbound.")
-    priority = request.get("priority")
-    if not isinstance(priority, int) or not 100 <= priority <= 4096:
-        raise RuntimeError("The priority is a number from 100 to 4096; lower numbers are checked first.")
-    clash = next((r for r in rules if r["direction"] == direction and r["priority"] == priority and r["name"] != old_name), None)
-    if clash:
-        raise RuntimeError(f"Priority {priority} is already used by {clash['name']}. Each {direction} rule needs its own.")
-    if request.get("action") not in ("allow", "deny", "reject", "limit"):
-        raise RuntimeError("Choose Allow, Deny, Reject or Limit.")
-    if request.get("action") == "limit" and direction != "inbound":
-        raise RuntimeError("Limit (rate-limited allow) is for inbound rules only.")
-    if request.get("log", "") not in ("", "log", "log-all"):
-        raise RuntimeError("Choose how much to log from the list.")
-    if request.get("protocol", "any") not in ("any", "tcp", "udp"):
-        raise RuntimeError("Choose Any, TCP or UDP.")
-    iface = request.get("iface") or ""
-    if iface and iface not in [c["interface"] for c in network_choices()]:
-        raise RuntimeError(f"{iface} isn't a network interface on this server.")
-    description = (request.get("description") or "").strip()
-    if len(description) > 140 or re.search(r"[\x00-\x1f]", description):
-        raise RuntimeError("The description is one line of up to 140 characters.")
-    rule = {"name": name, "priority": priority, "direction": direction, "action": request["action"],
-            "protocol": request.get("protocol", "any"), "iface": iface, "description": description,
-            "source": nsg_endpoint(request.get("source"), "Source"), "sourcePorts": nsg_ports(request.get("sourcePorts"), "Source ports"),
-            "destination": nsg_endpoint(request.get("destination"), "Destination"),
-            "destinationPorts": nsg_ports(request.get("destinationPorts"), "Destination ports"),
-            "enabled": request.get("enabled", True) is not False, "log": request.get("log", "")}
-    if len(nsg_expand(rule)) > 60:
-        raise RuntimeError("This rule would become more than 60 ufw rules. Use fewer addresses or a CIDR range.")
-    return rule
-
-
-def nsg_expand(rule):
-    """A security rule as ufw commands (address families paired, TCP and UDP split where ufw needs it)."""
-    def addresses(end):
-        if end["kind"] == "any":
-            return ["any"]
-        return tag_addresses(end["tag"]) if end["kind"] == "tag" else end["addresses"]
-    def ufw_ports(spec):
-        return "" if spec == "*" else spec.replace("-", ":")
-    dport, sport = ufw_ports(rule["destinationPorts"]), ufw_ports(rule["sourcePorts"])
-    multi = any(c in dport + sport for c in ",:")
-    protocols = [rule["protocol"]] if rule["protocol"] != "any" or not multi else ["tcp", "udp"]
-    commands = []
-    for src in addresses(rule["source"]):
-        for dst in addresses(rule["destination"]):
-            families = {ipaddress.ip_network(a, strict=False).version for a in (src, dst) if a != "any"}
-            if len(families) > 1:
-                continue
-            for proto in protocols:
-                argv = [rule["action"], "in" if rule["direction"] == "inbound" else "out"]
-                if rule["iface"]:
-                    argv += ["on", rule["iface"]]
-                if rule.get("log"):
-                    argv.append(rule["log"])  # ufw wants it after "on IFACE"
-                argv += ["from", src] + (["port", sport] if sport else []) + ["to", dst] + (["port", dport] if dport else [])
-                if proto != "any":
-                    argv += ["proto", proto]
-                commands.append(argv + ["comment", f"{NSG_TAG}{rule['name']}"])
-    return commands
 
 
 def nsg_matches_port(rule, port, proto="tcp"):
@@ -969,17 +654,6 @@ def nsg_lockout(rules, defaults, port):
     return defaults["incoming"] != "allow"
 
 
-def foreign_rules():
-    rules = []
-    for index, line in enumerate(l for l in tool(["ufw", "show", "added"], timeout=30).stdout.splitlines() if l.startswith("ufw ")):
-        rule = ufw_rule_parse(line)
-        if rule and not rule["comment"].startswith(NSG_TAG):
-            rule["position"] = index + 1
-            rule["family"] = rule_family(rule)
-            rules.append(rule)
-    return rules
-
-
 def ufw_key(line):
     """A ufw rule in a form that compares equal however ufw wrote it ("allow 22/tcp" or the full syntax)."""
     rule = ufw_rule_parse(line if line.startswith("ufw ") else "ufw " + line)
@@ -987,11 +661,6 @@ def ufw_key(line):
         return line
     return tuple(rule[k] for k in ("route", "action", "direction", "iface", "proto", "port", "app", "from", "fromPort",
                                    "fromApp", "to", "comment", "log"))
-
-
-def is_nsg(spec):
-    key = ufw_key(spec)
-    return isinstance(key, tuple) and str(key[11]).startswith(NSG_TAG)
 
 
 def ufw_added():
@@ -1006,220 +675,6 @@ def ufw_delete_spec(spec):
     else:
         ufw("--force", "delete", *words)
 
-
-UFW_WORD = re.compile(r"[A-Za-z0-9._:/,@\[\]][A-Za-z0-9._:/,@\[\]-]{0,99}")  # never an option such as --force
-
-
-def ufw_spec_clean(text):
-    """A ufw rule typed on the page (without "sudo ufw"), checked word by word and with ufw's own dry run."""
-    text = (text or "").strip()
-    for prefix in ("sudo ", "ufw "):
-        if text.startswith(prefix):
-            text = text[len(prefix):].strip()
-    if not text or len(text) > 400:
-        raise RuntimeError("Enter the ufw rule, such as: allow in on eth0 from 192.0.2.0/24 to any port 8080 proto tcp")
-    try:
-        words = shlex.split(text)
-    except ValueError:
-        raise RuntimeError("The rule has an unmatched quote.") from None
-    rule_words = words[:words.index("comment")] if "comment" in words else words
-    comment = words[len(rule_words) + 1:]
-    if "comment" in words and len(comment) != 1:
-        raise RuntimeError("Put the comment last, in quotes: comment 'My rule'")
-    if comment and (not re.fullmatch(r"[^'\"\\\n]{1,80}", comment[0]) or comment[0].startswith((NSG_TAG, FWD_ROUTE_TAG))):
-        raise RuntimeError("The comment can't use quotes or backslashes, or start with nsg: or cockpit-network: (those are managed here).")
-    for word in rule_words:
-        if not UFW_WORD.fullmatch(word):
-            raise RuntimeError(f"ufw doesn't take \"{word}\" in a rule.")
-    action = rule_words[1:2] if rule_words[:1] == ["route"] else rule_words[:1]
-    if not action or action[0] not in UFW_ACTIONS:
-        raise RuntimeError("Start with allow, deny, reject or limit (or route and one of those).")
-    spec = " ".join(rule_words) + (f" comment '{comment[0]}'" if comment else "")
-    if not ufw_rule_parse("ufw " + spec):
-        raise RuntimeError("That isn't a ufw rule this page can read.")
-    check = tool(["ufw", "--dry-run", *shlex.split(spec)], timeout=30)
-    if check.returncode:
-        raise RuntimeError("ufw refused it: " + ((check.stderr or check.stdout).strip().replace("ERROR: ", "") or "invalid rule"))
-    return spec
-
-
-def nsg_apply(new_rules, previous_rules=None, keep_others=None):
-    """Make ufw's rules match: ours first in priority order (inbound, then outbound), then the other rules as they were.
-    Only the rules from the first difference on are removed and added again, so small changes are quick."""
-    current = ufw_added()
-    others = keep_others if keep_others is not None else [spec for spec in current if not is_nsg(spec)]
-    ordered = sorted((r for r in new_rules if r.get("enabled", True) is not False),  # a disabled rule is kept, not applied
-                     key=lambda r: (r["direction"] != "inbound", r["priority"]))
-    desired = [describe_rule(argv) for rule in ordered for argv in nsg_expand(rule)] + others
-    have, want = [ufw_key(x) for x in current], [ufw_key(x) for x in desired]
-    same = 0
-    while same < min(len(have), len(want)) and have[same] == want[same]:
-        same += 1
-    removed = current[same:]
-    try:
-        for spec in reversed(removed):
-            ufw_delete_spec(spec)
-        for spec in desired[same:]:
-            out = ufw(*shlex.split(spec))
-            if "Skipping" in out:
-                raise RuntimeError(f"ufw already has a rule like: {spec}")
-    except RuntimeError as error:
-        for spec in reversed(ufw_added()[same:]):
-            try:
-                ufw_delete_spec(spec)
-            except RuntimeError:
-                pass
-        for spec in removed:
-            tool(["ufw", *shlex.split(spec)])
-        raise RuntimeError(f"ufw refused a rule, so the previous rules were put back: {error}") from None
-    return {"removed": len(removed), "added": len(desired) - same}
-
-
-def nsg_change(request):
-    """Add, change, delete or import security rules, then apply them all."""
-    if not shutil.which("ufw"):
-        raise RuntimeError("ufw isn't installed.")
-    data = nsg_data()
-    rules = data["rules"]
-    op = request.get("op")
-    summary, keep_others = "", None
-    if op == "save":
-        old = request.get("old")
-        if old and not any(r["name"] == old for r in rules):
-            raise RuntimeError("That rule has been removed. Reload the list.")
-        rule = nsg_rule_clean(request.get("rule") or {}, rules, old)
-        new = [r for r in rules if r["name"] != old] + [rule]
-        summary = f"{'changed' if old else 'added'} {rule['direction']} rule {rule['priority']} {rule['name']}"
-    elif op == "delete":
-        # One rule ("name") or several at once ("names"), applied as one change.
-        names = request.get("names") if "names" in request else [request.get("name")]
-        if not isinstance(names, list) or not names or len(names) > 500 or not all(isinstance(n, str) for n in names):
-            raise RuntimeError("Choose the rules to delete.")
-        missing = [n for n in names if not any(r["name"] == n for r in rules)]
-        if missing:
-            raise RuntimeError(f"{'That rule has' if len(names) == 1 else 'Some of those rules have'} been removed. Reload the list.")
-        new = [r for r in rules if r["name"] not in names]
-        summary = f"deleted rule {names[0]}" if len(names) == 1 else f"deleted {len(names)} rules: {', '.join(names)}"
-    elif op == "import":
-        new, used = list(rules), {r["name"] for r in rules}
-        converted = []
-        for f in foreign_rules():
-            if f["route"] or f["fromApp"]:
-                continue
-            groups = [(f["port"], f["proto"])]
-            if f["app"]:  # an application profile: its ports, one rule per protocol
-                ports = {}
-                for entry in app_ports(f["app"]):
-                    port, _, proto = entry.partition("/")
-                    ports.setdefault(proto or "any", []).append(port.replace(":", "-"))
-                if not ports:
-                    continue
-                groups = [(",".join(p), proto) for proto, p in ports.items()]
-            direction = "inbound" if f["direction"] == "in" else "outbound"
-            parts = [f["action"].capitalize(), f["app"] or (f["port"] or "Any").replace(":", "-").replace(",", "_")]
-            parts += [f["proto"]] if f["proto"] != "any" and not f["app"] else []
-            parts += [f"from-{f['from']}"] if f["from"] != "any" else []
-            parts += [f"on-{f['iface']}"] if f["iface"] else []
-            base = re.sub(r"[^A-Za-z0-9_.-]", "_", f["comment"] or "-".join(parts)).strip("-._")[:70] or "Imported"
-            for port, proto in groups:
-                name, n = base if NSG_NAME_RE.fullmatch(base) else "Imported", 2
-                if len(groups) > 1:
-                    name = f"{name}-{proto}"
-                stem = name
-                while name in used:
-                    name, n = f"{stem}-{n}", n + 1
-                used.add(name)
-                taken = [r["priority"] for r in new if r["direction"] == direction]
-                priority = max(taken + [90]) + 10
-                if priority > 4096:
-                    raise RuntimeError("There are no free priorities left for imported rules.")
-                new.append(nsg_rule_clean({
-                    "name": name, "priority": priority, "direction": direction, "action": f["action"], "log": f["log"],
-                    "protocol": proto, "iface": f["iface"], "description": f"Imported: ufw {f['spec']}"[:140],
-                    "source": {"kind": "any"} if f["from"] == "any" else {"kind": "ip", "addresses": [f["from"]]},
-                    "sourcePorts": (f["fromPort"] or "*").replace(":", "-"),
-                    "destination": {"kind": "any"} if f["to"] == "any" else {"kind": "ip", "addresses": [f["to"]]},
-                    "destinationPorts": (port or "*").replace(":", "-")}, new))
-            converted.append(f["spec"])
-        summary = f"imported {len(converted)} ufw rules as {len(new) - len(rules)} security rules"
-        keep_others = [spec for spec in ufw_added() if spec not in converted and not is_nsg(spec)]
-    elif op == "delete-other":
-        # One ufw rule ("spec") or several ("specs"); every one is checked before any is deleted.
-        specs = request.get("specs") if "specs" in request else [request.get("spec")]
-        if not isinstance(specs, list) or not specs or len(specs) > 500 or not all(isinstance(s, str) for s in specs):
-            raise RuntimeError("Choose the ufw rules to delete.")
-        current = ufw_added()
-        if any(spec not in current or is_nsg(spec) for spec in specs) or len(set(specs)) != len(specs):
-            raise RuntimeError(f"{'That ufw rule has' if len(specs) == 1 else 'Some of those ufw rules have'} changed or been removed. Reload the list.")
-        for spec in specs:
-            ufw_delete_spec(spec)
-        if len(specs) == 1:
-            log_change(f"deleted ufw rule {specs[0]}", f"ufw delete {specs[0]}", "Firewall")
-            return {"changed": f"deleted ufw {specs[0]}"}
-        log_change(f"deleted {len(specs)} ufw rules", "\n".join(f"ufw delete {s}" for s in specs), "Firewall")
-        return {"changed": f"deleted {len(specs)} ufw rules"}
-    elif op == "edit-other":
-        spec = request.get("spec")
-        current = ufw_added()
-        if spec not in current or is_nsg(spec):
-            raise RuntimeError("That ufw rule has changed or been removed. Reload the list.")
-        new_spec = ufw_spec_clean(request.get("newSpec"))
-        if ufw_key(new_spec) == ufw_key(spec):
-            return {"changed": "nothing changed"}
-        others = [s for s in current if not is_nsg(s)]
-        if any(ufw_key(o) == ufw_key(new_spec) for o in others if o != spec):
-            raise RuntimeError("ufw already has that rule.")
-        others = [new_spec if o == spec else o for o in others]
-        status = firewall_status()
-        foreign = [ufw_rule_parse("ufw " + o) for o in others]
-        foreign = [f for f in foreign if f and not f["comment"].startswith(FWD_ROUTE_TAG)]
-        for f in foreign:
-            f["appPorts"] = app_ports(f["app"]) if f["app"] else []
-        if status["active"] and nsg_lockout(rules, status["defaults"], status["cockpitPort"]) and request.get("acceptLockout") is not True \
-                and port_allowed(status["foreign"], status["cockpitPort"], "tcp") and not port_allowed(foreign, status["cockpitPort"], "tcp"):
-            raise RuntimeError(f"LOCKOUT: After this change no inbound rule allows Cockpit's port {status['cockpitPort']}, so this page "
-                               "and Cockpit would be cut off once your current connection ends.")
-        applied = nsg_apply(rules, rules, others)
-        log_change(f"changed ufw rule {spec}", f"Was: ufw {spec}\nNow: ufw {new_spec}", "Firewall")
-        return {"changed": f"changed ufw {spec}", "applied": applied}
-    elif op == "toggle":
-        name, enabled = request.get("name"), request.get("enabled") is True
-        if not any(r["name"] == name for r in rules):
-            raise RuntimeError("That rule has been removed. Reload the list.")
-        new = [{**r, "enabled": enabled} if r["name"] == name else r for r in rules]
-        summary = f"{'enabled' if enabled else 'disabled'} rule {name}"
-    elif op == "load":
-        incoming = request.get("rules")
-        if not isinstance(incoming, list) or len(incoming) > 500:
-            raise RuntimeError("The file has no rules, or more than 500.")
-        mode = request.get("mode")
-        if mode not in ("replace", "merge"):
-            raise RuntimeError("Choose to add to the rules or replace them.")
-        names = {r.get("name") for r in incoming if isinstance(r, dict)}
-        new = [] if mode == "replace" else [r for r in rules if r["name"] not in names]
-        problems = []
-        for item in incoming:
-            try:
-                new.append(nsg_rule_clean(item if isinstance(item, dict) else {}, new))
-            except RuntimeError as error:
-                problems.append(f"{(item or {}).get('name', '?') if isinstance(item, dict) else '?'}: {error}")
-        if problems:
-            raise RuntimeError("Nothing was imported. Fix these rules in the file first:\n" + "\n".join(problems[:15]))
-        summary = f"{'replaced the rules with' if mode == 'replace' else 'imported'} {len(incoming)} rules from a file"
-    else:
-        raise RuntimeError("Invalid change.")
-    status = firewall_status()
-    if status["active"] and nsg_lockout(new, status["defaults"], status["cockpitPort"]) and request.get("acceptLockout") is not True \
-            and not port_allowed([] if op == "import" else status["foreign"], status["cockpitPort"], "tcp"):
-        raise RuntimeError(f"LOCKOUT: After this change no inbound rule allows Cockpit's port {status['cockpitPort']}, so this page "
-                           "and Cockpit would be cut off once your current connection ends.")
-    applied = nsg_apply(new, rules, keep_others if op == "import" else None)
-    data["rules"] = new
-    save_nsg(data)
-    log_change(summary, area="Firewall", details="\n".join("ufw " + describe_rule(a) for r in sorted(new, key=lambda r: (r["direction"], r["priority"]))
-                                                            if r.get("enabled", True) is not False
-                                                for a in nsg_expand(r)) or "No security rules.")
-    return {"changed": summary, "applied": applied}
 
 
 
@@ -1922,12 +1377,9 @@ def proxy_change(request):
 # ---------- the command line ----------
 
 def migrate():
-    """Carry Settings' firewall rules and web ports redirect over; run by the installer, and safe to repeat."""
+    """Carry Settings' web ports redirect over; run by the installer, and safe to repeat. The firewall rules are
+    Security's to carry over now."""
     done = []
-    had_rules = NSG_FILE.exists()
-    nsg_data()
-    if not had_rules and NSG_FILE.exists():
-        done.append("firewall rules")
     if fwd_migrate():
         done.append("web ports redirect")
     return {"done": done}
@@ -2060,22 +1512,22 @@ def main(args):
     if args == ["logs-clear"]:
         return logs_clear()
     request = None
-    if args[:1] in (["firewall-rules"], ["firewall-enable"], ["firewall-settings"], ["forwarding-change"], ["proxy-change"], ["tailscale-key"]):
+    if args[:1] in (["forwarding-change"], ["proxy-change"], ["tailscale-key"]):
         request = json.loads(sys.stdin.read(256 * 1024) or "{}")
         if not isinstance(request, dict):
             raise RuntimeError("Invalid request.")
     commands = {
         "status": net_status, "checks": net_checks, "usage": vnstat_usage, "connections": connections,
         "vnstat-install": lambda: (apt_install("vnstat", "Network"), tool(["systemctl", "enable", "--now", "vnstat.service"]))[0],
-        "firewall": firewall_status, "firewall-disable": firewall_disable, "firewall-install": firewall_install,
-        "forwarding": fwd_status, "proxy": proxy_status, "migrate": migrate,
-        "firewall-confirm": firewall_confirm, "firewall-revert": firewall_revert, "firewall-counters-reset": counters_reset,
+        "firewall": firewall_status, "forwarding": fwd_status, "proxy": proxy_status, "migrate": migrate,
+        # Only to finish a firewall change made before the move, still waiting to be kept.
+        "firewall-confirm": firewall_confirm, "firewall-revert": firewall_revert,
         "caddy-install": lambda: apt_install("caddy", "Proxy"), "socat-install": lambda: apt_install("socat", "Proxy"),
     }
-    with_request = {"firewall-rules": lambda r: with_rollback("firewall-rules " + str(r.get("op", "")), lambda: nsg_change(r)),
-                    "firewall-enable": lambda r: with_rollback("firewall-enable", lambda: firewall_enable(r)),
-                    "firewall-settings": lambda r: with_rollback("firewall-settings", lambda: firewall_settings(r)),
-                    "forwarding-change": fwd_change, "proxy-change": proxy_change, "tailscale-key": tailscale_key}
+    if args[:1] in (["firewall-rules"], ["firewall-enable"], ["firewall-settings"], ["firewall-disable"], ["firewall-install"],
+                    ["firewall-counters-reset"]):
+        raise RuntimeError("The firewall is managed in Security now (Security > Firewall).")
+    with_request = {"forwarding-change": fwd_change, "proxy-change": proxy_change, "tailscale-key": tailscale_key}
     if len(args) == 1 and args[0] in commands:
         return commands[args[0]]()
     if len(args) == 1 and args[0] in with_request:

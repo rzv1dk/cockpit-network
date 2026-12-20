@@ -71,7 +71,7 @@ const SERVE = {TCP: {"443": {HTTPS: true}}, Web: {"homeserver.tail1234.ts.net:44
   AllowFunnel: {"homeserver.tail1234.ts.net:443": true}};
 const rule = (name, priority, direction, action, ports, protocol, source, extra = {}) => ({name, priority, direction, action,
     destinationPorts: ports, protocol, source, sourcePorts: "*", destination: {kind: "any"}, iface: "", description: "", ...extra});
-const FW = {installed: true, canInstall: true, firewalld: false, active: true, cockpitPort: 9090, sshPort: 22, timezone: "Etc/UTC",
+const FW = {installed: true, canInstall: true, security: true, firewalld: false, active: true, cockpitPort: 9090, sshPort: 22, timezone: "Etc/UTC",
     interfaces: ["lo", "eth0", "tailscale0"], lockout: false, access: {cockpit: "some", ssh: "anywhere"},
     defaults: {incoming: "deny", outgoing: "allow", routed: "deny", ipv6: true, logging: "low"},
     counters: {available: true, since: Math.floor(Date.now() / 1000) - 3600, hits: {"inbound:ssh": {packets: 1234, bytes: 74040}, "inbound:Limit-2222-tcp": {packets: 7, bytes: 420}}},
@@ -80,6 +80,7 @@ const FW = {installed: true, canInstall: true, firewalld: false, active: true, c
             rule("AllowTailscaleCockpit", 120, "inbound", "allow", "9090", "tcp", {kind: "tag", tag: "Tailscale"})],
     foreign: [{spec: "route allow in on wg0 out on eth0", route: true, comment: "", fromApp: ""}], ports: [{port: 22, proto: "tcp", process: "sshd", addresses: ["all"], allowed: "anywhere"}],
     blocked: [{at: NOW - 60, from: "203.0.113.50", to: "192.0.2.10", proto: "tcp", port: "3389", iface: "eth0"}]};
+window.FW = FW;
 window.kitTestConfirm = q => { (window.confirmed = window.confirmed || []).push(q.title); return true; };
 window.stubSpawn = (argv, input, opts) => {
     argv = argv[0] === "timeout" ? argv.slice(2) : argv;
@@ -316,56 +317,35 @@ with tempfile.TemporaryDirectory() as folder:
         page.wait_for_function("(window.changes || []).length === 2", timeout=10000)
         item = changes(page)[1]["req"]
         assert item["kind"] == "tcp" and item["item"]["proto"] == "udp" and item["item"]["toPort"] == 53, item
-        # Firewall (moved from Settings): rules table and the rule editor.
+        # Firewall, read only: managed in Security now. Rules, counts and other ufw rules are shown; nothing can be changed here.
         page.goto(f"{base}?n=24#/firewall")
         page.wait_for_selector(".fw-table tr:has-text('AllowTailscaleCockpit') >> text=Tailscale", timeout=10000)
         assert page.locator(".fw-table tr:has-text('Limit-2222-tcp') >> text=\"Limit\"").count() == 1
-        # Match counts per rule (0 for a rule nothing has matched; none for ufw's built-in rules), and a reset.
         assert page.locator(".fw-table tr:has-text('ssh') td.num").first.inner_text() == f"{1234:,}"
         assert page.locator(".fw-table tr:has-text('AllowTailscaleCockpit') td.num").inner_text() == "0"
         assert page.locator(".fw-table tr:has-text('DenyAllInBound') td.num").inner_text() == "—"
-        assert page.locator(".fw-counted >> text=Matches: new connections each rule decided since").count() == 1
-        page.locator(".fw-toolbar button:text-is('Reset counts')").click()
-        page.wait_for_function("window.countersReset === true", timeout=10000)
-        assert page.evaluate("window.confirmed.includes('Reset match counts')")
-        page.wait_for_function("document.querySelector(\".fw-table td.num\").textContent === '0'", timeout=10000)
-        page.locator(".fw-toolbar button:text-is('Add')").click()
-        page.select_option(".modal select[aria-label='Service']", "HTTPS")
-        page.locator(".modal button:text-is('Add')").click()
-        page.wait_for_function("(window.changes || []).some(c => c.c === 'firewall-rules')", timeout=10000)
-        page.wait_for_selector(".overlay", state="detached", timeout=10000)
-        # Apply with rollback: the change counts down until it is kept.
+        assert page.locator(".foreign >> text=ufw route allow in on wg0 out on eth0").count() == 1
+        assert page.locator(".fw-managed >> text=The firewall is managed in Security now.").count() == 1
+        for label in ("Add", "Edit", "Delete", "Disable", "Import", "Export", "Reset counts", "Turn off", "Turn on", "Import as security rules", "Add inbound rule", "Save"):
+            assert page.locator(f"main button:text-is('{label}')").count() == 0, f"{label} is in Security now"
+        assert page.locator(".fw-table input[type=checkbox]").count() == 0
+        page.click(".fw-managed button:text-is('Manage in Security')")
+        assert page.evaluate("window.jumped") == "/cockpit-security/firewall"
+        shots(page, "firewall", ready=".fw-managed", reload=False)
+        # Without Security installed, the button opens Updates > Plugins.
+        page.evaluate("window.FW.security = false")
+        page.click(".fw-toolbar button:text-is('Refresh')")
+        page.wait_for_selector(".fw-managed button:text-is('Install Security')", timeout=10000)
+        page.click(".fw-managed button:text-is('Install Security')")
+        assert page.evaluate("window.jumped") == "/cockpit-updates/plugins"
+        # A change made with Network 1.7 and still waiting to be kept can be kept here.
+        page.evaluate("window.FW.security = true; window.FW.pending = {expires: Math.floor(Date.now() / 1000) + 60, seconds: 60, changes: ['firewall-rules save']}")
+        page.click(".fw-toolbar button:text-is('Refresh')")
         page.wait_for_selector(".fw-pending >> text=Keep these firewall changes?", timeout=10000)
-        first = int(page.text_content(".fw-pending .fw-secs"))
-        page.wait_for_timeout(2200)
-        assert 55 <= int(page.text_content(".fw-pending .fw-secs")) < first, "the countdown ticks"
-        shots(page, "firewall-pending", ready=".fw-pending", reload=False)
         page.click(".fw-pending button:text-is('Keep changes')")
         page.wait_for_selector(".fw-pending", state="detached", timeout=10000)
         assert any(c["c"] == "firewall-confirm" for c in changes(page))
-        # Delete selected: tick two security rules, then one other ufw rule.
-        assert page.locator(".fw-toolbar button:has-text('Delete selected')").count() == 0
-        page.check(".fw-table input[aria-label='Select ssh']")
-        page.check(".fw-table input[aria-label='Select Limit-2222-tcp']")
-        page.locator(".fw-toolbar button:has-text('Delete selected (2)')").click()
-        page.wait_for_function("(window.changes || []).some(c => c.c === 'firewall-rules' && c.req.op === 'delete' && (c.req.names || []).join() === 'ssh,Limit-2222-tcp')", timeout=10000)
-        assert page.evaluate("window.confirmed.includes('Delete 2 rules')")
-        page.check(".fw-table input[aria-label='Select all inbound rules shown']")
-        assert page.locator(".fw-toolbar button:has-text('Delete selected (3)')").count() == 1
-        page.uncheck(".fw-table input[aria-label='Select all inbound rules shown']")
-        page.check(".foreign input[aria-label='Select ufw route allow in on wg0 out on eth0']")
-        page.locator(".panel button:has-text('Delete selected (1)')").click()
-        page.wait_for_function("(window.changes || []).some(c => c.c === 'firewall-rules' && c.req.op === 'delete-other' && (c.req.specs || []).join() === 'route allow in on wg0 out on eth0')", timeout=10000)
-        assert page.is_checked("input[aria-label='Confirm changes']")
-        # A ufw rule made elsewhere is edited as its command.
-        page.click(".foreign tr:has-text('route allow in on wg0') button:text-is('Edit')")
-        assert page.input_value(".modal textarea[aria-label='ufw rule']") == "route allow in on wg0 out on eth0"
-        shots(page, "firewall-edit-ufw", ready=".modal", reload=False)
-        page.fill(".modal textarea[aria-label='ufw rule']", "route deny in on wg0 out on eth0")
-        page.locator(".modal button:text-is('Save')").click()
-        page.wait_for_function("(window.changes || []).some(c => c.req.op === 'edit-other')", timeout=10000)
-        edit = [c for c in changes(page) if c["req"].get("op") == "edit-other"][0]["req"]
-        assert edit == {"op": "edit-other", "spec": "route allow in on wg0 out on eth0", "newSpec": "route deny in on wg0 out on eth0"}, edit
+        assert not any(c["c"] == "firewall-rules" for c in changes(page)), "nothing else changed"
         page.close()
 
         # Limited access: only the lock screen; nothing about the network is read or shown.
