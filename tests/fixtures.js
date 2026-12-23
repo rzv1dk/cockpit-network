@@ -20,4 +20,13 @@ const STATUS = {
 };
 const PREFS = { RouteAll: true, CorpDNS: true, RunSSH: false, ShieldsUp: false, ExitNodeID: "n3", ExitNodeIP: "",
     ExitNodeAllowLANAccess: false, AdvertiseRoutes: ["192.0.2.0/24"], Hostname: "", WantRunning: true };
-if (typeof module !== "undefined") module.exports = { STATUS, PREFS };
+/* "tailscale debug netmap": the rules for what may reach this server. The laptop may reach everything, the router
+   SSH and a web range, the phone only ping; cloud-vm has no rule, so it is listed because this server can reach it. */
+const NETMAP = { Name: "nas.example-tailnet.ts.net.", PacketFilterRules: [
+    { SrcIPs: ["100.64.0.2", "fd7a:115c:a1e0::2"], DstPorts: [{ IP: "100.64.0.1", Ports: { First: 0, Last: 65535 } }, { IP: "fd7a:115c:a1e0::1", Ports: { First: 0, Last: 65535 } }] },
+    { SrcIPs: ["100.64.0.3/32"], DstPorts: [{ IP: "100.64.0.1/32", Ports: { First: 22, Last: 22 } }, { IP: "*", Ports: { First: 8000, Last: 8100 } }], IPProto: [6] },
+    { SrcIPs: ["100.64.0.3"], DstPorts: [{ IP: "100.64.0.1", Ports: { First: 8101, Last: 8101 } }, { IP: "100.64.0.9", Ports: { First: 443, Last: 443 } }] },
+    { SrcIPs: ["100.64.0.4"], DstPorts: [{ IP: "100.64.0.1", Ports: { First: 0, Last: 65535 } }], IPProto: [1, 58] },
+    { SrcIPs: ["*"], CapGrant: [{ Dsts: ["100.64.0.1/32"], Caps: ["cap:file-sharing-target"] }] },
+] };
+if (typeof module !== "undefined") module.exports = { STATUS, PREFS, NETMAP };

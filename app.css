@@ -112,3 +112,4 @@ table.grid.fw-table th.num, table.grid.fw-table td.num { text-align: right; font
 
 /* Firewall, read only: managed in Security. */
 .fw-managed { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.panel > p.help { margin: 0; padding: 10px 16px 12px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; line-height: 1.5; }

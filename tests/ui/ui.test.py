@@ -115,7 +115,9 @@ window.stubSpawn = (argv, input, opts) => {
     }
     if (argv[0] === "sh") return window.tsMissing ? { fail: "not found", status: 1 } : "/usr/bin/tailscale\n";
     if (argv[1] === "status") return JSON.stringify({ ...STATUS, BackendState: window.tsState });
-    if (argv[1] === "debug") return JSON.stringify(PREFS);
+    if (argv[1] === "debug") return JSON.stringify(argv[2] === "netmap" ? (window.noRules ? {} : NETMAP) : PREFS);
+    // Pings: the router's own rules drop this server's ping, and cloud-vm can't be reached at all.
+    if (argv[1] === "ping") return argv.includes("100.64.0.3") && argv.includes("--icmp") || argv.includes("100.64.0.5") ? { fail: "no reply", status: 1 } : "pong\n";
     if (argv[1] === "version") return "1.90.6\n";
     if (argv[1] === "serve" && argv[2] === "status") return JSON.stringify(SERVE);
     return "";
@@ -378,9 +380,33 @@ with tempfile.TemporaryDirectory() as folder:
         assert page.locator(".ck-tile:has-text('Devices online') >> text=3 of 4").count() == 1
         page.goto(f"{base}?n=11#/devices")
         page.wait_for_selector("text=laptop", timeout=10000)
+        # Devices opens on the ones that are online; All devices and Offline show the rest.
+        rows = page.locator("table.grid tbody tr")
+        assert rows.count() == 3 and page.locator("tr:has-text('phone')").count() == 0 and page.locator("text=3 of 4 devices").count() == 1
+        assert page.locator("select[data-fk=show] option").all_inner_texts() == ["Online (3)", "All devices (4)", "Offline (1)"]
+        # What each device may reach here, from the rules Tailscale gave this server.
+        page.wait_for_selector("tr:has-text('laptop') >> text=Everything", timeout=10000)
+        router = page.locator("tr:has-text('router')")
+        assert "Some ports" in router.inner_text() and "22, 8000-8101" in router.inner_text()
+        cloud = page.locator("tr:has-text('cloud-vm')")
+        assert "Nothing" in cloud.inner_text() and "Likely yes" in cloud.inner_text()
+        assert commands(page, ["tailscale", "debug", "netmap"])[-1]["admin"]
+        # Whether this server can reach them: tested with Tailscale's pings, for the devices listed.
+        page.click("button:has-text('Test access')")
+        page.wait_for_selector("tr:has-text('cloud-vm') >> text=No connection to it", timeout=15000)
+        assert page.locator("tr:has-text('laptop') td").nth(5).inner_text() == "Yes"
+        assert "its access rules or its own firewall drop the ping" in router.inner_text()
+        pings = [c["argv"] for c in commands(page, ["tailscale", "ping"])]
+        assert sorted(a[-1] for a in pings if "--icmp" in a) == ["100.64.0.2", "100.64.0.3", "100.64.0.5"] and not any(c["admin"] for c in commands(page, ["tailscale", "ping"]))
+        shots(page, "devices-access") if "shots" in globals() else None
+        page.select_option("select[data-fk=show]", "offline")
+        assert rows.count() == 1 and "Ping only" in page.locator("tr:has-text('phone')").inner_text() and page.locator("text=Last seen 3 h ago").count() == 1
+        page.select_option("select[data-fk=show]", "all")
+        assert rows.count() == 4
         page.fill("input[type=search]", "phone")
         assert page.locator("table.grid tbody tr").count() == 1 and page.locator("text=Last seen 3 h ago").count() == 1
         page.fill("input[type=search]", "")
+        page.select_option("select[data-fk=show]", "online")
         page.locator("tr:has-text('cloud-vm') >> button:has-text('Use as exit node')").click()
         page.locator(".modal button:has-text('Use exit node')").click()
         page.wait_for_function("window.ranCommands.some(c => c.argv.join(' ') === 'tailscale set --exit-node=100.64.0.5')", timeout=5000)

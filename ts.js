@@ -3,7 +3,7 @@
 "use strict";
 
 const TS = (() => {
-    const PLUGIN_VERSION = "1.8.0";
+    const PLUGIN_VERSION = "1.9.0";
     const REPO = "rzv1dk/cockpit-network";
 
     function run(argv, { admin = false, timeout = 30 } = {}) {
@@ -78,6 +78,101 @@ const TS = (() => {
 
     async function status() {
         return parseStatus(await run(["tailscale", "status", "--json"]));
+    }
+
+    /* ---- who can reach this server: the access rules Tailscale gave it ---- */
+
+    /* An address as [family, number], or null. */
+    function address(text) {
+        const value = String(text).trim();
+        const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(value);
+        if (v4) return v4.slice(1).every(part => Number(part) <= 255) ? [4, v4.slice(1).reduce((sum, part) => sum * 256n + BigInt(part), 0n)] : null;
+        if (!/^[0-9a-f:]+$/i.test(value) || !value.includes(":")) return null;
+        const [head, tail, extra] = value.split("::");
+        if (extra !== undefined) return null;
+        const groups = part => (part ? part.split(":") : []);
+        const left = groups(head), right = tail === undefined ? [] : groups(tail);
+        const missing = 8 - left.length - right.length;
+        if (tail === undefined ? missing !== 0 : missing < 1) return null;
+        const all = [...left, ...Array(tail === undefined ? 0 : missing).fill("0"), ...right];
+        if (!all.every(group => /^[0-9a-f]{1,4}$/i.test(group))) return null;
+        return [6, all.reduce((sum, group) => sum * 65536n + BigInt(parseInt(group, 16)), 0n)];
+    }
+
+    /* Whether a rule's source or destination ("*", an address, a network such as 100.64.0.0/10, or a range a-b) covers an address. */
+    function covers(spec, ip) {
+        const text = String(spec ?? "").trim(), target = address(ip);
+        if (!target) return false;
+        if (text === "*") return true;
+        if (text.includes("-") && !text.includes("/")) {
+            const [low, high] = text.split("-").map(address);
+            return Boolean(low && high && low[0] === target[0] && high[0] === target[0] && low[1] <= target[1] && target[1] <= high[1]);
+        }
+        const [base, bits] = text.split("/");
+        const network = address(base);
+        if (!network || network[0] !== target[0]) return false;
+        const width = network[0] === 4 ? 32 : 128;
+        const length = bits === undefined ? width : Number(bits);
+        if (!Number.isInteger(length) || length < 0 || length > width) return false;
+        const shift = BigInt(width - length);
+        return network[1] >> shift === target[1] >> shift;
+    }
+
+    /* The rules from "tailscale debug netmap", in one shape: [{ sources, targets: [{ to, first, last }], protocols }].
+       Null when this version of Tailscale doesn't report them. Rules that only grant app features carry no ports and are left out. */
+    function parseRules(text) {
+        const raw = JSON.parse(text);
+        const port = value => (Number.isInteger(value) && value >= 0 && value <= 65535 ? value : null);
+        const shaped = (sources, targets, protocols, to) => ({
+            sources: (Array.isArray(sources) ? sources : []).map(String),
+            protocols: (Array.isArray(protocols) ? protocols : []).map(Number).filter(Number.isInteger),
+            targets: (Array.isArray(targets) ? targets : []).map(target => ({ to: String(target?.[to] ?? ""),
+                first: port(target?.Ports?.First), last: port(target?.Ports?.Last) })).filter(target => target.to && target.first !== null && target.last !== null),
+        });
+        let rules = null;
+        if (Array.isArray(raw?.PacketFilterRules)) rules = raw.PacketFilterRules.map(rule => shaped(rule?.SrcIPs, rule?.DstPorts, rule?.IPProto, "IP"));
+        else if (Array.isArray(raw?.PacketFilter)) rules = raw.PacketFilter.map(rule => shaped(rule?.Srcs, rule?.Dsts, rule?.IPProto, "Net"));
+        return rules && rules.filter(rule => rule.sources.length && rule.targets.length);
+    }
+
+    /* What one device may reach on this server: { level: "all" | "ports" | "ping" | "none", ports: [[first, last]...] }. */
+    const PING = [1, 58], PORTS = [6, 17, 132];
+    function inbound(rules, self, peer) {
+        const mine = [self?.ipv4, self?.ipv6].filter(Boolean), theirs = [peer?.ipv4, peer?.ipv6].filter(Boolean);
+        let ranges = [], ping = false;
+        for (const rule of rules) {
+            if (!theirs.some(ip => rule.sources.some(source => covers(source, ip)))) continue;
+            const hits = rule.targets.filter(target => mine.some(ip => covers(target.to, ip)));
+            if (!hits.length) continue;
+            const ported = !rule.protocols.length || rule.protocols.some(number => PORTS.includes(number));
+            if (!rule.protocols.length || rule.protocols.some(number => PING.includes(number))) ping = true;
+            if (ported) ranges.push(...hits.map(target => [target.first, target.last]));
+        }
+        ranges.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+        const merged = [];
+        for (const [first, last] of ranges) {
+            const previous = merged[merged.length - 1];
+            if (previous && first <= previous[1] + 1) previous[1] = Math.max(previous[1], last);
+            else merged.push([first, last]);
+        }
+        const all = merged.some(([first, last]) => first <= 1 && last === 65535);
+        return { level: all ? "all" : merged.length ? "ports" : ping ? "ping" : "none", ports: all ? [] : merged };
+    }
+    const portList = ports => ports.map(([first, last]) => (first === last ? String(first) : `${first}-${last}`)).join(", ");
+
+    async function rules() {
+        return parseRules(await run(["tailscale", "debug", "netmap"], { admin: true, timeout: 20 }));
+    }
+
+    /* Whether this server can reach a device. Tailscale's own two pings tell the cases apart: the ICMP one goes
+       through the other device's access rules, the TSMP one stops just before them.
+       "yes": it answered; "blocked": connected, but its rules (or its own firewall) drop the ping; "down": no connection. */
+    const IP = /^(\d{1,3}\.){3}\d{1,3}$|^[0-9a-f:]+$/i;
+    async function reach(ip) {
+        if (!IP.test(ip || "")) throw new Error("That device has no Tailscale address.");
+        const ping = kind => run(["tailscale", "ping", kind, "--c=1", "--timeout=3s", "--until-direct=false", ip], { timeout: 10 });
+        try { await ping("--icmp"); return "yes" } catch (e) { if (e.notFound) throw e }
+        try { await ping("--tsmp"); return "blocked" } catch { return "down" }
     }
 
     const EXIT_ROUTES = ["0.0.0.0/0", "::/0"];
@@ -221,6 +316,6 @@ const TS = (() => {
         return run(["tailscale", ...argv], { admin: true, timeout: 60 });
     }
 
-    return { PLUGIN_VERSION, REPO, installed, version, status, prefs, parseStatus, parsePrefs, setArgs, routeList,
+    return { PLUGIN_VERSION, REPO, address, covers, parseRules, inbound, portList, rules, reach, installed, version, status, prefs, parseStatus, parsePrefs, setArgs, routeList,
         hostname, set, up, down, logout, login, compareVersions, FUNNEL_PORTS, parseServe, serveArgs, serveStatus, serveAdd, serveRemove };
 })();
