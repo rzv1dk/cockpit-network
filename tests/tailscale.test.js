@@ -5,7 +5,7 @@ const fs = require("fs");
 const path = require("path");
 const vm = require("vm");
 const assert = require("assert");
-const { STATUS, PREFS } = require("./fixtures.js");
+const { STATUS, PREFS, NETMAP } = require("./fixtures.js");
 const root = path.resolve(__dirname, "..");
 const calls = [];
 let reply = () => "";
@@ -38,6 +38,51 @@ const plain = value => JSON.parse(JSON.stringify(value));  // values made in the
     assert.strictEqual(st.health.length, 1);
     assert.strictEqual(TS.parseStatus('{"BackendState":"NeedsLogin","AuthURL":"javascript:alert(1)"}').authUrl, "", "only https login links");
     assert.deepStrictEqual(plain(TS.parseStatus("{}").peers), []);
+
+    // Who can reach this server: addresses, networks and ranges in the rules Tailscale gave it.
+    for (const [spec, ip, yes] of [["*", "100.64.0.2", true], ["100.64.0.2", "100.64.0.2", true], ["100.64.0.2", "100.64.0.3", false],
+        ["100.64.0.0/10", "100.100.1.1", true], ["100.64.0.0/10", "100.128.0.1", false], ["0.0.0.0/0", "100.64.0.2", true],
+        ["100.64.0.2-100.64.0.9", "100.64.0.5", true], ["100.64.0.2-100.64.0.9", "100.64.0.10", false],
+        ["fd7a:115c:a1e0::/48", "fd7a:115c:a1e0::2", true], ["fd7a:115c:a1e0::/48", "fd7a:115c:a1e1::2", false], ["fd7a:115c:a1e0::2", "FD7A:115C:A1E0:0:0:0:0:2", true],
+        ["::/0", "fd7a:115c:a1e0::2", true], ["0.0.0.0/0", "fd7a:115c:a1e0::2", false], ["100.64.0.0/33", "100.64.0.2", false],
+        ["nonsense", "100.64.0.2", false], ["100.64.0.2", "not an address", false], ["", "100.64.0.2", false], [null, "100.64.0.2", false]])
+        assert.strictEqual(TS.covers(spec, ip), yes, `${spec} covers ${ip}`);
+    assert.strictEqual(TS.address("300.1.1.1"), null);
+    assert.strictEqual(TS.address("1::2::3"), null);
+    const rules = TS.parseRules(JSON.stringify(NETMAP));
+    assert.strictEqual(rules.length, 4, "a rule that only grants app features has no ports and is left out");
+    const reach = name => plain(TS.inbound(rules, st.self, st.peers.find(p => p.name === name)));
+    assert.deepStrictEqual(reach("laptop"), { level: "all", ports: [] });
+    assert.deepStrictEqual(reach("router"), { level: "ports", ports: [[22, 22], [8000, 8101]] }, "ranges that touch are joined; another server's port isn't this one's");
+    assert.strictEqual(TS.portList(reach("router").ports), "22, 8000-8101");
+    assert.deepStrictEqual(reach("phone"), { level: "ping", ports: [] });
+    assert.deepStrictEqual(reach("cloud-vm"), { level: "none", ports: [] });
+    // The older shape of the same rules, and a Tailscale that reports none.
+    const older = TS.parseRules(JSON.stringify({ PacketFilter: [{ IPProto: [6, 17], Srcs: ["100.64.0.5/32"], Dsts: [{ Net: "100.64.0.1/32", Ports: { First: 443, Last: 443 } }] },
+        { Srcs: ["100.64.0.2/32"], Dsts: [{ Net: "100.64.0.1/32", Ports: { First: "x", Last: 9 } }] }, null] }));
+    assert.deepStrictEqual(plain(TS.inbound(older, st.self, st.peers.find(p => p.name === "cloud-vm"))), { level: "ports", ports: [[443, 443]] });
+    assert.strictEqual(older.length, 1, "a rule that can't be read is left out, not guessed");
+    assert.strictEqual(TS.parseRules("{}"), null);
+    assert.strictEqual(TS.parseRules('{"PacketFilterRules": "no"}'), null);
+    calls.length = 0;
+    reply = argv => (argv.includes("netmap") ? JSON.stringify(NETMAP) : "");
+    assert.strictEqual((await TS.rules()).length, 4);
+    assert.deepStrictEqual(calls[0].argv.slice(2), ["tailscale", "debug", "netmap"]);
+    assert.strictEqual(calls[0].opts.superuser, "require");
+    // Whether this server can reach a device: the ping through its rules, then the one that stops before them.
+    const fails = kinds => argv => { if (kinds.some(kind => argv.includes(kind))) throw Object.assign(new Error("no reply"), { exit_status: 1 }); return "pong" };
+    calls.length = 0;
+    reply = fails([]);
+    assert.strictEqual(await TS.reach("100.64.0.2"), "yes");
+    assert.deepStrictEqual(calls.map(c => c.argv.slice(2)), [["tailscale", "ping", "--icmp", "--c=1", "--timeout=3s", "--until-direct=false", "100.64.0.2"]]);
+    assert.strictEqual(calls[0].opts.superuser, undefined, "a ping changes nothing, so it needs no administrative access");
+    reply = fails(["--icmp"]);
+    assert.strictEqual(await TS.reach("100.64.0.2"), "blocked");
+    reply = fails(["--icmp", "--tsmp"]);
+    assert.strictEqual(await TS.reach("fd7a:115c:a1e0::2"), "down");
+    calls.length = 0;
+    for (const bad of ["", "laptop; reboot", "--help", "100.64.0.2 -c 99", undefined]) await assert.rejects(TS.reach(bad), /no Tailscale address/);
+    assert.strictEqual(calls.length, 0, "only an address reaches the command");
 
     // Prefs: exit node advertising is read from the 0.0.0.0/0 and ::/0 routes.
     const prefs = TS.parsePrefs(JSON.stringify({ ...PREFS, AdvertiseRoutes: ["192.0.2.0/24", "0.0.0.0/0", "::/0"] }));

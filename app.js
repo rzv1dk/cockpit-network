@@ -166,6 +166,9 @@ const S = {
     rates: {}, counters: null, showLoopback: false, usageIface: "", usagePeriod: "day",
     fw: null, fwError: "", fwBusy: false, fwDirection: "inbound", fwSearch: "", fwWorking: false,
     status: null, prefs: null, err: {}, busy: {}, q: "",
+    show: "online",        // which devices the Devices page lists: online, all or offline
+    rules: undefined,      // the access rules Tailscale gave this server; null when it doesn't report them
+    reach: {},             // device id -> "testing" | "yes" | "blocked" | "down" | "error", from Test access
     form: null, // { hostname, routes } while editing
     loginUrl: "",
 };
@@ -187,6 +190,8 @@ async function load(...what) {
     if (what.includes("prefs")) {
         if (S.admin !== true) { S.prefs = null; delete S.err.prefs }
         else try { S.prefs = await TS.prefs(); delete S.err.prefs } catch (e) { S.err.prefs = e.message }
+        // The rules are a large answer on a big tailnet, so they are read for the Devices page only.
+        if (S.status?.state === "Running" && S.page === "devices") try { S.rules = await TS.rules() } catch { S.rules = null }
     }
     render();
     schedulePoll();
@@ -372,37 +377,91 @@ function fact(label, value, ...extra) {
     return [h("dt", {}, label), h("dd", {}, value ? h("span", { class: label.includes("IP") || label.includes("DNS name") ? "mono" : "" }, value) : h("span", { class: "muted" }, "—"), ...extra)];
 }
 
+/* Asks each device in turn whether this server can reach it, a few at a time. */
+async function testAccess(peers) {
+    const waiting = peers.filter(p => p.online && p.ipv4 && S.reach[p.id] !== "testing");
+    for (const p of waiting) S.reach[p.id] = "testing";
+    S.busy.reach = true; render();
+    const next = async () => {
+        for (let p = waiting.shift(); p; p = waiting.shift()) {
+            try { S.reach[p.id] = await TS.reach(p.ipv4) } catch { S.reach[p.id] = "error" }
+            render();
+        }
+    };
+    await Promise.all([next(), next(), next(), next()]);
+    delete S.busy.reach; render();
+}
+
+/* What a device may reach here, from the rules Tailscale gave this server. */
+function inboundCell(p) {
+    if (S.rules === undefined) return h("span", { class: "muted" }, "Reading…");
+    if (!S.rules) return h("span", { class: "muted", title: "This version of Tailscale doesn't report its access rules." }, "Not known");
+    const access = TS.inbound(S.rules, S.status.self, p);
+    if (access.level === "all") return badge("Everything", "ok", "Every port on this server");
+    if (access.level === "ports") return [badge("Some ports", "info"), h("div", { class: "sub mono" }, TS.portList(access.ports))];
+    if (access.level === "ping") return badge("Ping only", "");
+    return badge("Nothing", "", "No rule lets this device connect to this server");
+}
+
+/* Whether this server can reach a device: only a test can tell, as the other device holds those rules. */
+function outboundCell(p) {
+    const result = S.reach[p.id];
+    if (result === "testing") return h("span", { class: "muted" }, "Testing…");
+    if (result === "yes") return badge("Yes", "ok", "It answered a ping through its access rules");
+    if (result === "blocked") return [badge("No", "bad"), h("div", { class: "sub" }, "Connected, but its access rules or its own firewall drop the ping")];
+    if (result === "down") return [badge("No", "bad"), h("div", { class: "sub" }, "No connection to it")];
+    if (result === "error") return h("span", { class: "muted" }, "Couldn't test");
+    if (!p.online) return h("span", { class: "muted" }, "Offline");
+    const likely = S.rules && TS.inbound(S.rules, S.status.self, p).level === "none";
+    return [btn("Test", () => testAccess([p]), { disabled: !p.ipv4 }),
+        likely ? h("div", { class: "sub", title: "It can't reach this server, so Tailscale lists it because this server can reach it." }, "Likely yes") : null];
+}
+
 PAGES.devices = () => {
     const [banners, ready] = gate();
-    const head = pageHead("Devices", "Every device on your tailnet that this server can see.");
+    const head = pageHead("Devices", "The devices on your tailnet this server can see, what each may reach here, and whether this server can reach them.");
     if (!ready) return [head, banners];
     const q = S.q.trim().toLowerCase();
-    const rows = S.status.peers.filter(p => !q || [p.name, p.dns, p.ipv4, p.ipv6, p.os].some(v => v.toLowerCase().includes(q)));
+    const all = S.status.peers;
+    const counts = { online: all.filter(p => p.online).length, all: all.length, offline: all.filter(p => !p.online).length };
+    const rows = all.filter(p => (S.show === "all" || (S.show === "online") === p.online)
+        && (!q || [p.name, p.dns, p.ipv4, p.ipv6, p.os].some(v => v.toLowerCase().includes(q))));
     const exitBusy = S.busy.exit;
     return [head, banners,
         h("div", { class: "panel" },
             h("div", { class: "panel-title" }, icon("devices"), `${rows.length} of ${S.status.peers.length} devices`, h("span", { class: "spacer" }),
+                btn(S.busy.reach ? "Testing…" : "Test access", () => testAccess(rows), { disabled: S.busy.reach || !rows.some(p => p.online),
+                    title: "Check whether this server can reach each device listed" }),
+                h("select", { class: "range-select", "aria-label": "Which devices to list", "data-fk": "show", onchange: e => { S.show = e.target.value; render() } },
+                    [["online", "Online"], ["all", "All devices"], ["offline", "Offline"]].map(([value, label]) =>
+                        h("option", { value, selected: S.show === value ? "" : null }, `${label} (${counts[value]})`))),
                 h("div", { class: "search" }, icon("search"), h("input", { type: "search", placeholder: "Filter devices", value: S.q,
                     "data-fk": "q", oninput: e => { S.q = e.target.value; render() } }))),
             rows.length ? h("table", { class: "grid" },
-                h("thead", {}, h("tr", {}, ["Device", "Address", "OS", "Status", "Connection", ""].map(t => h("th", {}, t)))),
+                h("thead", {}, h("tr", {}, ["Device", "Address", "Status", "Connection", "Can reach this server", "This server can reach", ""].map(t => h("th", {}, t)))),
                 h("tbody", {}, rows.map(p => h("tr", {},
                     h("td", {}, h("div", { class: "name" }, p.name), p.dns ? h("div", { class: "sub mono" }, p.dns) : null,
-                        p.tags.length ? h("div", { class: "sub" }, p.tags.join(", ")) : null),
+                        p.os || p.tags.length ? h("div", { class: "sub" }, [p.os, ...p.tags].filter(Boolean).join(" · ")) : null),
                     h("td", {}, h("div", { class: "mono" }, p.ipv4 || "—", copyBtn(p.ipv4, `${p.name}'s address`)),
                         p.ipv6 ? h("div", { class: "sub mono" }, p.ipv6) : null),
-                    h("td", {}, p.os || "—"),
                     h("td", {}, p.online ? badge("Online", "ok") : badge("Offline", ""),
                         !p.online && p.lastSeen ? h("div", { class: "sub" }, `Last seen ${ago(p.lastSeen)}`) : null),
                     h("td", {}, !p.online ? "—" : p.direct ? "Direct" : p.relay ? `Relayed (${p.relay})` : "—",
                         p.online && (p.rx || p.tx) ? h("div", { class: "sub" }, `↓ ${bytes(p.rx)} · ↑ ${bytes(p.tx)}`) : null),
+                    h("td", {}, inboundCell(p)),
+                    h("td", {}, outboundCell(p)),
                     h("td", { class: "act" },
                         p.exitNode ? badge("Exit node in use", "info") : null,
                         p.exitNodeOption && S.admin === true
                             ? (p.exitNode
                                 ? btn("Stop using", () => act("exit", () => TS.set({ exitNode: "" }), "Exit node turned off"), { disabled: exitBusy })
                                 : btn("Use as exit node", () => useExitNode(p), { disabled: exitBusy || !p.online || !p.ipv4 }))
-                            : p.exitNodeOption ? badge("Exit node", "") : null))))) : h("div", { class: "empty" }, q ? "No devices match." : "No other devices on this tailnet yet.")),
+                            : p.exitNodeOption ? badge("Exit node", "") : null))))) : h("div", { class: "empty" }, q ? "No devices match."
+                : !all.length ? "No other devices on this tailnet yet." : S.show === "online" ? "No other device is online now. Choose All devices to see the rest." : "No devices to list."),
+            h("p", { class: "help" }, "Can reach this server comes from the access rules your tailnet gave this server: everything, the ports listed, or nothing. ",
+                "Tailscale doesn't tell a device what the others allow, so This server can reach is found by testing: a ping that passes through the other device's rules. ",
+                "A device that doesn't answer pings (some Windows firewalls) shows No even when a port is open to you. ",
+                "Tailscale only lists a device at all when a rule gives one of you access to the other.")),
     ];
 };
 
