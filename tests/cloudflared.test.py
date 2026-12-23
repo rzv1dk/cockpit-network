@@ -31,6 +31,7 @@ def make_token(tunnel="11111111-2222-3333-4444-555555555555", account="012345678
 
 
 TOKEN = make_token()
+real_key = m.cfd_key
 # What is accepted: the token, or the whole command Cloudflare shows, in either base64 alphabet and without padding.
 assert m.cfd_token(TOKEN) == (TOKEN, "11111111-2222-3333-4444-555555555555", "0123456789abcdef0123456789abcdef")
 assert m.cfd_token(f"  sudo cloudflared service install {TOKEN}\n")[0] == TOKEN
@@ -188,11 +189,11 @@ class Reply:
 
 
 fetched = []
-m.urllib.request.urlopen = lambda url, timeout=0: fetched.append(url) or Reply(b"<html>Sign in</html>" + b" " * 400)
+m.cfd_key = lambda: fetched.append(1) or b"<html>Sign in</html>" + b" " * 400
 ran.clear()
 fails(m.cfd_install, "isn't a signing key")
-assert ran == [] and not m.CFD_KEYRING.exists() and not m.CFD_SOURCE.exists() and fetched == ["https://pkg.cloudflare.com/cloudflare-main.gpg"]
-m.urllib.request.urlopen = lambda url, timeout=0: Reply(key)
+assert ran == [] and not m.CFD_KEYRING.exists() and not m.CFD_SOURCE.exists() and fetched == [1]
+m.cfd_key = lambda: key
 assert m.cfd_install() == {"installed": "cloudflared"}
 assert m.CFD_KEYRING.read_bytes() == key and stat.S_IMODE(m.CFD_KEYRING.stat().st_mode) == 0o644
 assert m.CFD_SOURCE.read_text() == f"deb [signed-by={m.CFD_KEYRING}] https://pkg.cloudflare.com/cloudflared any main\n"
@@ -203,10 +204,39 @@ assert m.cfd_install() == {"installed": "cloudflared"} and ran == [], "already i
 state.update(installed=False, apt=100)
 fails(m.cfd_install, "apt said no")
 
-def down(url, timeout=0):
+# The key comes by curl, as Cloudflare's own instructions fetch it: its package site refuses Python's downloader (403).
+m.cfd_key = real_key
+curls = []
+
+
+def fake_curl(argv, **options):
+    curls.append(list(argv))
+    return m.subprocess.CompletedProcess(argv, curl["code"], key if not curl["code"] else b"", curl["said"])
+
+
+curl = {"code": 0, "said": b""}
+m.subprocess.run = fake_curl
+assert m.cfd_key() == key and curls[0][0] == "/usr/bin/curl" and curls[0][-1] == "https://pkg.cloudflare.com/cloudflare-main.gpg" and "=https" in curls[0]
+curl.update(code=22, said=b"curl: (22) The requested URL returned error: 403\n")
+fails(m.cfd_key, "couldn't be downloaded: curl: (22) The requested URL returned error: 403")
+# With no curl here, Python fetches it, naming itself as curl.
+m.shutil.which = lambda name: None if name == "curl" else f"/usr/bin/{name}"
+asked = []
+
+
+def opened(request, timeout=0):
+    asked.append((request.full_url, request.get_header("User-agent")))
+    return Reply(key)
+
+
+m.urllib.request.urlopen = opened
+assert m.cfd_key() == key and asked == [("https://pkg.cloudflare.com/cloudflare-main.gpg", "curl/8")], asked
+
+
+def down(request, timeout=0):
     raise OSError("network is unreachable")
 
 
 m.urllib.request.urlopen = down
-fails(m.cfd_install, "couldn't be downloaded")
+fails(m.cfd_key, "couldn't be downloaded")
 print("Cloudflare Tunnel: tokens, the root-only token file, the service, status, readiness, published hostnames, on/off, removal and install tests passed.")

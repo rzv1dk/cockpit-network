@@ -23,7 +23,7 @@ import urllib.request
 import uuid
 from pathlib import Path
 
-VERSION = "1.10.0"
+VERSION = "1.10.1"
 RUNNER = "/usr/local/sbin/cockpit-network-runner"
 ETC = Path("/etc/cockpit-network")
 STATE = Path("/var/lib/cockpit-network")
@@ -1538,17 +1538,31 @@ def cfd_status():
     return out
 
 
+def cfd_key():
+    """Cloudflare's package signing key, downloaded the way its own instructions do it (with curl). Its package site
+    refuses programs it doesn't know by name, Python's own downloader among them, so that is only the fallback, named as curl."""
+    curl = shutil.which("curl")
+    if curl:
+        done = subprocess.run([curl, "-fsSL", "--proto", "=https", "--max-time", "30", "--max-filesize", "262144", CFD_KEY_URL],
+                              capture_output=True, timeout=60, env=ENV)
+        if done.returncode == 0:
+            return done.stdout
+        said = done.stderr.decode("utf-8", "replace").strip().splitlines()
+        raise RuntimeError(f"Cloudflare's package signing key couldn't be downloaded: {said[-1][:200] if said else f'curl stopped with {done.returncode}'}")
+    try:
+        with urllib.request.urlopen(urllib.request.Request(CFD_KEY_URL, headers={"User-Agent": "curl/8"}), timeout=30) as reply:
+            return reply.read(256 * 1024)
+    except (OSError, ValueError) as error:
+        raise RuntimeError(f"Cloudflare's package signing key couldn't be downloaded: {getattr(error, 'reason', error)}") from None
+
+
 def cfd_install():
     """Install cloudflared from Cloudflare's own package source, which is added with its signing key for that source only."""
     if shutil.which("cloudflared"):
         return {"installed": "cloudflared"}
     if shutil.which("apt-get") is None:
         raise RuntimeError("Install cloudflared with your package manager, or from Cloudflare's downloads page.")
-    try:
-        with urllib.request.urlopen(CFD_KEY_URL, timeout=30) as reply:
-            key = reply.read(256 * 1024)
-    except (OSError, ValueError) as error:
-        raise RuntimeError(f"Cloudflare's package signing key couldn't be downloaded: {getattr(error, 'reason', error)}") from None
+    key = cfd_key()
     # A binary OpenPGP public key: its first packet is a public-key packet, in the old or the new packet format.
     if len(key) < 200 or key[0] not in (0x99, 0x98, 0xC6):
         raise RuntimeError("What Cloudflare's package site sent isn't a signing key, so nothing was installed.")
