@@ -398,7 +398,33 @@ with tempfile.TemporaryDirectory() as folder:
         assert page.locator(".ck-tile:has-text('Devices online') >> text=3 of 4").count() == 1
         page.goto(f"{base}?n=11#/devices")
         page.wait_for_selector("text=laptop", timeout=10000)
-        # Devices opens on the ones that are online; All devices and Offline show the rest.
+        # Devices opens as a map: this server, then each online device under the path it is reached by.
+        page.wait_for_selector(".tsmap .tsmap-dev", timeout=10000)
+        assert page.locator("table.grid").count() == 0 and page.locator(".tsmap-dev").count() == 3 and page.locator(".tsmap-self").count() == 1
+        kinds = page.evaluate("[...document.querySelectorAll('.tsmap-branch')].map(b => [b.className.replace('tsmap-branch ', ''), b.querySelector('.tsmap-pill').innerText.replace(/\\s+/g, ' ').trim(), b.querySelectorAll('.tsmap-dev').length])")
+        assert sum(k[2] for k in kinds) == 3 and all(k[0] in ("direct", "relay", "idle") for k in kinds) and kinds == sorted(kinds, key=lambda k: {"direct": 0, "relay": 1, "idle": 2}[k[0]]), kinds
+        assert page.locator(".ck-tile:has-text('Online') >> text=3 of 4").count() == 1 and page.locator(".ck-tile:has-text(\"Can't be reached\") >> text=Not tested").count() == 1
+        assert page.locator(".tsmap-dot.none").count() >= 3 and page.locator(".tsmap-detail").count() == 0
+        # Choosing a device shows its details under the map, with what it may reach here once the rules arrive.
+        page.click(".tsmap-dev:has-text('router')")
+        page.wait_for_selector(".tsmap-detail >> text=Some ports", timeout=10000)
+        detail = page.locator(".tsmap-detail").inner_text()
+        assert "22, 8000-8101" in detail and "100.64.0." in detail and page.locator(".tsmap-dev.on").count() == 1
+        page.click("button:has-text('Test access')")
+        page.wait_for_selector(".tsmap-detail >> text=its access rules or its own firewall drop the ping", timeout=15000)
+        page.wait_for_selector("button:has-text('Test access'):not([disabled])", timeout=15000)
+        assert page.locator(".tsmap-dev:has-text('laptop') .tsmap-dot.ok").count() == 1 and page.locator(".tsmap-dev:has-text('router') .tsmap-dot.bad").count() == 1
+        assert page.locator(".ck-tile:has-text(\"Can't be reached\") >> text=of 3 tested").count() == 1
+        shots(page, "devices-map", ".tsmap") if "shots" in globals() else None
+        page.select_option("select[data-fk=show]", "all")
+        assert page.locator(".tsmap-branch.offline .tsmap-dev").count() == 1 and page.locator(".tsmap-dev").count() == 4
+        page.select_option("select[data-fk=show]", "online")
+        # The table is one press away, and the choice is remembered.
+        page.click(".seg button:has-text('Table')")
+        page.wait_for_selector("table.grid tbody tr", timeout=5000)
+        assert page.locator(".tsmap").count() == 0 and page.evaluate("localStorage.getItem('network:devices-view')") == "table"
+        page.reload()
+        page.wait_for_selector("text=laptop", timeout=10000)
         rows = page.locator("table.grid tbody tr")
         assert rows.count() == 3 and page.locator("tr:has-text('phone')").count() == 0 and page.locator("text=3 of 4 devices").count() == 1
         assert page.locator("select[data-fk=show] option").all_inner_texts() == ["Online (3)", "All devices (4)", "Offline (1)"]
@@ -429,6 +455,16 @@ with tempfile.TemporaryDirectory() as folder:
         page.locator(".modal button:has-text('Use exit node')").click()
         page.wait_for_function("window.ranCommands.some(c => c.argv.join(' ') === 'tailscale set --exit-node=100.64.0.5')", timeout=5000)
         assert commands(page, ["tailscale", "set"])[-1]["admin"]
+        # Opened from another page, Devices still reads the access rules (they are asked for when it comes on screen).
+        page.evaluate("localStorage.removeItem('network:devices-view')")
+        page.goto(f"{base}?n=121#/tailscale")
+        page.wait_for_selector(".ck-tile:has-text('Devices online')", timeout=10000)
+        before = len(commands(page, ["tailscale", "debug", "netmap"]))
+        page.click(".sidebar a[href='#/devices']")
+        page.wait_for_selector(".tsmap-dev:has-text('laptop')", timeout=10000)
+        page.click(".tsmap-dev:has-text('laptop')")
+        page.wait_for_selector(".tsmap-detail >> text=Everything", timeout=10000)
+        assert before == 0 and len(commands(page, ["tailscale", "debug", "netmap"])) >= 1
         page.goto(f"{base}?n=12#/tailscale-settings")
         page.wait_for_selector("text=Tailscale SSH", timeout=10000)
         page.locator(".opt:has-text('Tailscale SSH') .switch").click()

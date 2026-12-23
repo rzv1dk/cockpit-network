@@ -116,3 +116,59 @@ table.grid.fw-table th.num, table.grid.fw-table td.num { text-align: right; font
 .panel > p.help { margin: 0; padding: 10px 16px 12px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; line-height: 1.5; }
 ol.steps { margin: 4px 0 12px; padding-left: 22px; line-height: 1.6; }
 ol.steps li { margin: 2px 0; }
+
+/* Tailscale devices as a map: this server, then each device under the path it is reached by. */
+.tsmap { display: grid; grid-template-columns: max-content minmax(0, 1fr); padding: 14px 16px 4px; }
+.tsmap-self { position: relative; margin: 8px 22px 0 0; height: 52px; box-sizing: border-box; padding: 8px 14px; border: 2px solid var(--accent); border-radius: var(--radius); background: var(--accent-soft); align-self: start; }
+.tsmap-self::after { content: ""; position: absolute; left: calc(100% + 2px); top: 50%; width: 22px; border-top: 2px solid var(--accent); }
+.tsmap-self .name, .tsmap-dev .name { font-weight: 600; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tsmap-branch { position: relative; display: grid; grid-template-columns: max-content minmax(0, 1fr); padding: 0 0 12px 26px; }
+.tsmap-branch::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; border-left: 2px solid var(--accent); }
+.tsmap-branch:first-child::before { top: 34px; }
+.tsmap-branch:last-child::before { bottom: auto; height: 35px; }
+.tsmap-branch:first-child:last-child::before { display: none; }
+.tsmap-branch::after { content: ""; position: absolute; left: 0; top: 33px; width: 26px; border-top: 2px solid var(--accent); }
+.tsmap-branch.relay::after, .tsmap-branch.idle::after { border-top-style: dashed; }
+.tsmap-branch.offline::after { border-top: 2px dotted var(--muted); }
+.tsmap-via { display: flex; align-items: center; height: 28px; margin-top: 20px; min-width: 118px; }
+.tsmap-via::after { content: ""; flex: 1; min-width: 14px; border-top: 2px solid var(--accent); }
+.tsmap-branch.relay .tsmap-via::after, .tsmap-branch.idle .tsmap-via::after { border-top-style: dashed; }
+.tsmap-branch.offline .tsmap-via::after { border-top: 2px dotted var(--muted); }
+.tsmap-pill { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border: 1px solid var(--line); border-radius: 999px; background: var(--panel-2); font-size: 12px; font-weight: 600; white-space: nowrap; }
+.tsmap-branch.direct .tsmap-pill { background: var(--ok-soft); color: var(--ok); border-color: transparent; }
+.tsmap-branch.relay .tsmap-pill { background: var(--warn-soft); color: var(--warn); border-color: transparent; }
+.tsmap-pill .count { font-weight: 400; opacity: .85; }
+.tsmap-group { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 8px; padding: 8px; border: 1px solid var(--line); border-radius: var(--radius); }
+.tsmap-branch.relay .tsmap-group, .tsmap-branch.idle .tsmap-group { border-style: dashed; }
+.tsmap-dev { position: relative; display: block; min-width: 0; height: 52px; box-sizing: border-box; padding: 7px 30px 7px 10px; text-align: left; font: inherit; color: var(--text); background: var(--panel-2); border: 1px solid var(--line); border-radius: var(--radius); cursor: pointer; }
+.tsmap-dev:hover { border-color: var(--accent); }
+.tsmap-dev.on { border-color: var(--accent); background: var(--accent-soft); box-shadow: 0 0 0 1px var(--accent); }
+.tsmap-dev .sub { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tsmap-branch.offline .tsmap-dev { color: var(--muted); }
+.tsmap-dot { display: inline-block; width: 10px; height: 10px; box-sizing: border-box; border-radius: 50%; border: 2px solid var(--muted); flex: none; }
+.tsmap-dev .tsmap-dot { position: absolute; right: 10px; top: 50%; margin-top: -5px; }
+.tsmap-dot.ok { background: var(--ok); border-color: var(--ok); }
+.tsmap-dot.bad { background: var(--bad); border-color: var(--bad); }
+.tsmap-dot.busy { border-color: var(--accent); border-top-color: transparent; }
+.tsmap-dot.off { border-style: dotted; }
+.tsmap-pulse { position: absolute; left: -3px; top: 30px; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); display: none; }
+.tsmap-legend { display: flex; flex-wrap: wrap; gap: 6px 18px; padding: 4px 16px 12px; }
+.tsmap-legend > span { display: inline-flex; align-items: center; gap: 6px; }
+.tsmap-key { display: inline-block; width: 22px; border-top: 2px solid var(--accent); }
+.tsmap-key.dashed { border-top-style: dashed; }
+.tsmap-detail { margin: 0 16px 14px; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel-2); }
+.tsmap-detail-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+.tsmap-detail-head .name { font-weight: 600; font-size: 15px; }
+.tsmap-detail-head .spacer { flex: 1; }
+.tsmap-cell { flex-wrap: wrap; }
+@media (prefers-reduced-motion: no-preference) {
+    .tsmap-pulse { display: block; animation: tsmap-travel 1.8s linear infinite; }
+    .tsmap-dot.busy { animation: tsmap-spin .9s linear infinite; }
+}
+@keyframes tsmap-travel { from { transform: translateX(0); opacity: 1; } to { transform: translateX(26px); opacity: .2; } }
+@keyframes tsmap-spin { to { transform: rotate(360deg); } }
+@media (max-width: 760px) {
+    .tsmap, .tsmap-branch { grid-template-columns: minmax(0, 1fr); }
+    .tsmap-self { margin: 0 0 10px; } .tsmap-self::after, .tsmap-via::after { display: none; }
+    .tsmap-via { margin: 20px 0 8px; }
+}

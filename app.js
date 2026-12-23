@@ -167,6 +167,8 @@ const S = {
     fw: null, fwError: "", fwBusy: false, fwDirection: "inbound", fwSearch: "", fwWorking: false,
     status: null, prefs: null, err: {}, busy: {}, q: "",
     show: "online",        // which devices the Devices page lists: online, all or offline
+    view: (() => { try { return localStorage.getItem("network:devices-view") === "table" ? "table" : "map" } catch (_) { return "map" } })(),
+    sel: null,             // the device whose details show under the map
     rules: undefined,      // the access rules Tailscale gave this server; null when it doesn't report them
     reach: {},             // device id -> "testing" | "yes" | "blocked" | "down" | "error", from Test access
     form: null, // { hostname, routes } while editing
@@ -193,11 +195,19 @@ async function load(...what) {
         // The rules are a large answer on a big tailnet, so they are read for the Devices page only.
         if (S.status?.state === "Running" && S.page === "devices") {
             render();  // the devices show at once; what each may reach here fills in when the rules arrive
-            try { S.rules = await TS.rules() } catch { S.rules = null }
+            await loadRules();
         }
     }
     render();
     schedulePoll();
+}
+
+/* The access rules are read when the Devices page is on screen: on first load, and when it is opened later. */
+let rulesLoading = false;
+async function loadRules() {
+    if (rulesLoading || S.admin !== true) return;
+    rulesLoading = true;
+    try { S.rules = await TS.rules() } catch { S.rules = null } finally { rulesLoading = false }
 }
 
 async function act(key, fn, ok) {
@@ -420,6 +430,66 @@ function outboundCell(p) {
         likely ? h("div", { class: "sub", title: "It can't reach this server, so Tailscale lists it because this server can reach it." }, "Likely yes") : null];
 }
 
+function exitCell(p) {
+    const exitBusy = S.busy.exit;
+    return [p.exitNode ? badge("Exit node in use", "info") : null,
+        p.exitNodeOption && S.admin === true
+            ? (p.exitNode
+                ? btn("Stop using", () => act("exit", () => TS.set({ exitNode: "" }), "Exit node turned off"), { disabled: exitBusy })
+                : btn("Use as exit node", () => useExitNode(p), { disabled: exitBusy || !p.online || !p.ipv4 }))
+            : p.exitNodeOption ? badge("Exit node", "") : null];
+}
+
+/* The devices as a map: this server on the left, and each device under the path it is reached by
+   (direct, or the relay it comes through). Only this server's own links are drawn; it can't see the others'. */
+function deviceGroups(rows) {
+    const groups = new Map();
+    const add = (key, label, kind, p) => { if (!groups.has(key)) groups.set(key, { key, label, kind, peers: [] }); groups.get(key).peers.push(p) };
+    for (const p of rows) {
+        if (!p.online) add("z-offline", "Offline", "offline", p);
+        else if (p.direct) add("a-direct", "Direct", "direct", p);
+        else if (p.relay) add(`m-${p.relay}`, `Relay ${p.relay}`, "relay", p);
+        else add("y-idle", "No path yet", "idle", p);
+    }
+    return [...groups.values()].sort((a, b) => a.key.localeCompare(b.key));
+}
+function reachDot(p) {
+    const result = S.reach[p.id];
+    const [kind, says] = !p.online ? ["off", "Offline"] : result === "yes" ? ["ok", "This server can reach it"]
+        : result === "blocked" || result === "down" ? ["bad", "This server can't reach it"] : result === "testing" ? ["busy", "Testing"] : ["none", "Not tested"];
+    return h("span", { class: `tsmap-dot ${kind}`, title: says, role: "img", "aria-label": says });
+}
+function devicesMap(rows) {
+    const me = S.status.self || {};
+    const chosen = rows.find(p => p.id === S.sel);
+    return [h("div", { class: "tsmap" },
+            h("div", { class: "tsmap-self" }, h("div", { class: "name" }, "This server"), h("div", { class: "sub mono" }, me.ipv4 || me.name || "")),
+            h("div", { class: "tsmap-branches" }, deviceGroups(rows).map(g => h("div", { class: `tsmap-branch ${g.kind}` },
+                g.kind !== "offline" && g.peers.some(p => p.rx || p.tx) ? h("span", { class: "tsmap-pulse", "aria-hidden": "true" }) : null,
+                h("div", { class: "tsmap-via" }, h("span", { class: "tsmap-pill" }, g.label, h("span", { class: "count" }, String(g.peers.length)))),
+                h("div", { class: "tsmap-group" }, g.peers.map(p => h("button", { class: `tsmap-dev ${p.id === S.sel ? "on" : ""}`, type: "button",
+                    "data-fk": `dev-${p.id}`, "aria-pressed": String(p.id === S.sel), title: p.dns || p.name,
+                    onclick: () => { S.sel = p.id === S.sel ? null : p.id; render() } },
+                    h("span", { class: "name" }, p.name, p.exitNode ? " (exit node)" : ""), h("span", { class: "sub mono" }, p.ipv4 || p.ipv6 || ""), reachDot(p)))))))),
+        h("div", { class: "tsmap-legend sub" },
+            h("span", {}, h("span", { class: "tsmap-dot ok" }), "this server can reach it"), h("span", {}, h("span", { class: "tsmap-dot bad" }), "it can't"),
+            h("span", {}, h("span", { class: "tsmap-dot none" }), "not tested"), h("span", {}, h("span", { class: "tsmap-key solid" }), "direct"),
+            h("span", {}, h("span", { class: "tsmap-key dashed" }), "relayed")),
+        chosen ? h("div", { class: "tsmap-detail" },
+            h("div", { class: "tsmap-detail-head" }, h("span", { class: "name" }, chosen.name), chosen.online ? badge("Online", "ok") : badge("Offline", ""),
+                h("span", { class: "spacer" }), exitCell(chosen)),
+            h("dl", { class: "facts" },
+                fact("DNS name", chosen.dns),
+                fact("System", [chosen.os, ...chosen.tags].filter(Boolean).join(" · ")),
+                fact("IPv4", chosen.ipv4, copyBtn(chosen.ipv4, `${chosen.name}'s address`)),
+                fact("IPv6", chosen.ipv6),
+                h("dt", {}, "Connection"), h("dd", {}, !chosen.online ? (chosen.lastSeen ? `Last seen ${ago(chosen.lastSeen)}` : "Offline")
+                    : `${chosen.direct ? "Direct" : chosen.relay ? `Relayed (${chosen.relay})` : "No path yet"}${chosen.rx || chosen.tx ? `, ↓ ${bytes(chosen.rx)} · ↑ ${bytes(chosen.tx)}` : ""}`),
+                h("dt", {}, "Can reach this server"), h("dd", { class: "tsmap-cell" }, inboundCell(chosen)),
+                h("dt", {}, "This server can reach"), h("dd", { class: "tsmap-cell" }, outboundCell(chosen))))
+            : h("p", { class: "help" }, "Choose a device to see its addresses, what it may reach here and whether this server can reach it.")];
+}
+
 PAGES.devices = () => {
     const [banners, ready] = gate();
     const head = pageHead("Devices", "The devices on your tailnet this server can see, what each may reach here, and whether this server can reach them.");
@@ -429,10 +499,22 @@ PAGES.devices = () => {
     const counts = { online: all.filter(p => p.online).length, all: all.length, offline: all.filter(p => !p.online).length };
     const rows = all.filter(p => (S.show === "all" || (S.show === "online") === p.online)
         && (!q || [p.name, p.dns, p.ipv4, p.ipv6, p.os].some(v => v.toLowerCase().includes(q))));
-    const exitBusy = S.busy.exit;
+    const live = all.filter(p => p.online);
+    const tested = live.filter(p => ["yes", "blocked", "down"].includes(S.reach[p.id]));
+    const failed = tested.filter(p => S.reach[p.id] !== "yes").length;
+    const setView = view => () => { S.view = view; try { localStorage.setItem("network:devices-view", view) } catch (_) { } render() };
     return [head, banners,
+        Kit.tiles([
+            { icon: icon("devices"), color: "violet", label: "Online", value: `${counts.online} of ${counts.all}`, sub: "on your tailnet" },
+            { icon: icon("pulse"), color: "green", label: "Direct", value: String(live.filter(p => p.direct).length), sub: "straight to the device" },
+            { icon: icon("network"), color: "amber", label: "Relayed", value: String(live.filter(p => !p.direct && p.relay).length), sub: "through a Tailscale relay" },
+            { icon: icon("shield"), color: failed ? "red" : tested.length ? "green" : "slate", label: "Can't be reached", value: tested.length ? String(failed) : "Not tested",
+              sub: tested.length ? `of ${tested.length} tested from this server` : "press Test access" }], "Devices"),
         h("div", { class: "panel" },
             h("div", { class: "panel-title" }, icon("devices"), `${rows.length} of ${S.status.peers.length} devices`, h("span", { class: "spacer" }),
+                h("div", { class: "seg", role: "group", "aria-label": "How to show the devices" },
+                    h("button", { class: `btn ${S.view === "map" ? "on" : ""}`, type: "button", "aria-pressed": String(S.view === "map"), onclick: setView("map") }, "Map"),
+                    h("button", { class: `btn ${S.view === "table" ? "on" : ""}`, type: "button", "aria-pressed": String(S.view === "table"), onclick: setView("table") }, "Table")),
                 btn(S.busy.reach ? "Testing…" : "Test access", () => testAccess(rows), { disabled: S.busy.reach || !rows.some(p => p.online),
                     title: "Check whether this server can reach each device listed" }),
                 h("select", { class: "range-select", "aria-label": "Which devices to list", "data-fk": "show", onchange: e => { S.show = e.target.value; render() } },
@@ -440,7 +522,7 @@ PAGES.devices = () => {
                         h("option", { value, selected: S.show === value ? "" : null }, `${label} (${counts[value]})`))),
                 h("div", { class: "search" }, icon("search"), h("input", { type: "search", placeholder: "Filter devices", value: S.q,
                     "data-fk": "q", oninput: e => { S.q = e.target.value; render() } }))),
-            rows.length ? h("table", { class: "grid" },
+            S.view === "table" && rows.length ? h("table", { class: "grid" },
                 h("thead", {}, h("tr", {}, ["Device", "Address", "Status", "Connection", "Can reach this server", "This server can reach", ""].map(t => h("th", {}, t)))),
                 h("tbody", {}, rows.map(p => h("tr", {},
                     h("td", {}, h("div", { class: "name" }, p.name), p.dns ? h("div", { class: "sub mono" }, p.dns) : null,
@@ -453,13 +535,9 @@ PAGES.devices = () => {
                         p.online && (p.rx || p.tx) ? h("div", { class: "sub" }, `↓ ${bytes(p.rx)} · ↑ ${bytes(p.tx)}`) : null),
                     h("td", {}, inboundCell(p)),
                     h("td", {}, outboundCell(p)),
-                    h("td", { class: "act" },
-                        p.exitNode ? badge("Exit node in use", "info") : null,
-                        p.exitNodeOption && S.admin === true
-                            ? (p.exitNode
-                                ? btn("Stop using", () => act("exit", () => TS.set({ exitNode: "" }), "Exit node turned off"), { disabled: exitBusy })
-                                : btn("Use as exit node", () => useExitNode(p), { disabled: exitBusy || !p.online || !p.ipv4 }))
-                            : p.exitNodeOption ? badge("Exit node", "") : null))))) : h("div", { class: "empty" }, q ? "No devices match."
+                    h("td", { class: "act" }, exitCell(p)))))) : null,
+            S.view === "map" && rows.length ? devicesMap(rows) : null,
+            rows.length ? null : h("div", { class: "empty" }, q ? "No devices match."
                 : !all.length ? "No other devices on this tailnet yet." : S.show === "online" ? "No other device is online now. Choose All devices to see the rest." : "No devices to list."),
             h("p", { class: "help" }, "Can reach this server comes from the access rules your tailnet gave this server: everything, the ports listed, or nothing. ",
                 "Tailscale doesn't tell a device what the others allow, so This server can reach is found by testing: a ping that passes through the other device's rules. ",
@@ -634,6 +712,7 @@ function loadPage() {
     if (!S.net) void loadNet();
     if (S.page === "status") { void loadNet(); if (!S.fw) void loadFirewall(); if (!S.fwd) void loadForwarding(); if (!S.proxy) void loadProxy() }
     if (!trafficTimer) void sampleTraffic();  // keeps running on every page, so the Overview graph has history
+    if (S.page === "devices" && S.status?.state === "Running") void loadRules().then(render);
     if (S.page === "usage") void loadUsage();
     if (S.page === "firewall" && S.admin === true) void loadFirewall();
     if (S.page === "forwarding") void loadForwarding();
