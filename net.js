@@ -54,6 +54,12 @@ const NET = (() => {
         proxyChange: request => send("proxy-change", request),
         tailscaleKey: request => send("tailscale-key", request),
         caddyInstall: () => call(["caddy-install"]),
+        cloudflared: () => call(["cloudflared"]),
+        cloudflaredInstall: () => call(["cloudflared-install"]),
+        cloudflaredSetup: token => send("cloudflared-setup", { token }),
+        cloudflaredOn: () => call(["cloudflared-on"]),
+        cloudflaredOff: () => call(["cloudflared-off"]),
+        cloudflaredRemove: () => call(["cloudflared-remove"]),
         socatInstall: () => call(["socat-install"]),
     };
 })();

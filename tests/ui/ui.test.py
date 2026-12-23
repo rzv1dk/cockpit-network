@@ -2,6 +2,7 @@
 """Browser test: every Network page in headless Chrome with the real scripts. The tailscale
 command and the root helper are answered with sample output; the commands the pages run are recorded
 and checked. Needs: pip install playwright, and Google Chrome."""
+import json
 import os
 import functools
 import http.server
@@ -111,6 +112,22 @@ window.stubSpawn = (argv, input, opts) => {
         if (c === "firewall-confirm" || c === "firewall-revert") { (window.changes = window.changes || []).push({c, req: {}}); delete FW.pending; return JSON.stringify({kept: true}); }
         if (c === "forwarding-change" || c === "proxy-change" || c === "firewall-rules" || c === "tailscale-key") { (window.changes = window.changes || []).push({c, req}); return JSON.stringify({changed: "done"}); }
         if (c === "vnstat-install") { window.noVnstat = false; return JSON.stringify({installed: "vnstat"}); }
+        // Cloudflare Tunnel: starts not installed (unless a page says otherwise), then follows what is asked of it.
+        const cfd = window.cfd = window.cfd || {installed: !window.noCloudflared, canInstall: true, systemd: true, version: "2026.12.2", unit: "", ours: false,
+            state: "", enabled: false, tunnel: "", account: "", connections: null, hostnames: null, said: ""};
+        if (c === "cloudflared") return JSON.stringify({...cfd, version: cfd.installed ? cfd.version : ""});
+        if (c === "cloudflared-install") { cfd.installed = true; return JSON.stringify({installed: "cloudflared"}); }
+        if (c === "cloudflared-setup") {
+            window.cfdSetups = (window.cfdSetups || 0) + 1; window.cfdTokenLength = String(req.token || "").length;
+            if (!/eyJ/.test(req.token || "")) return { fail: "That isn't a Cloudflare Tunnel token.", status: 1 };
+            Object.assign(cfd, {unit: "cockpit-network-cloudflared.service", ours: true, state: "active", enabled: true, connections: 4,
+                tunnel: "11111111-2222-3333-4444-555555555555", account: "0123456789abcdef0123456789abcdef",
+                hostnames: [{hostname: "media.example.org", service: "http://localhost:8096", path: ""}, {hostname: "files.example.org", service: "https://192.0.2.20:8443", path: "/share"}]});
+            return JSON.stringify({changed: "set up", tunnel: cfd.tunnel});
+        }
+        if (c === "cloudflared-off") { Object.assign(cfd, {state: "inactive", enabled: false, connections: null}); return JSON.stringify({changed: "off"}); }
+        if (c === "cloudflared-on") { Object.assign(cfd, {state: "active", enabled: true, connections: 4}); return JSON.stringify({changed: "on"}); }
+        if (c === "cloudflared-remove") { Object.assign(cfd, {unit: "", ours: false, state: "", enabled: false, tunnel: "", account: "", connections: null, hostnames: null}); return JSON.stringify({changed: "removed"}); }
         return JSON.stringify({});
     }
     if (argv[0] === "sh") return window.tsMissing ? { fail: "not found", status: 1 } : "/usr/bin/tailscale\n";
@@ -123,7 +140,7 @@ window.stubSpawn = (argv, input, opts) => {
     return "";
 };
 """
-PAGES = {"status": "Overview", "usage": "Usage", "firewall": "Firewall", "forwarding": "Port forwarding", "proxy": "Reverse proxy",
+PAGES = {"status": "Overview", "usage": "Usage", "firewall": "Firewall", "forwarding": "Port forwarding", "proxy": "Reverse proxy", "cloudflare": "Cloudflare Tunnel",
          "tailscale": "Connection", "devices": "Devices", "tailscale-settings": "Options", "logs": "Logs", "settings": "Settings"}
 
 with tempfile.TemporaryDirectory() as folder:
@@ -437,6 +454,54 @@ with tempfile.TemporaryDirectory() as folder:
         page.locator(".modal button:has-text('Disconnect')").click()
         page.wait_for_function("window.ranCommands.some(c => c.argv.join(' ') === 'tailscale down')", timeout=5000)
         page.close()
+        # Cloudflare Tunnel: install, set up from a pasted token, see what it publishes, turn it off and on, remove it.
+        page = open_page('window.noCloudflared = true;')
+        page.goto(f"{base}#/cloudflare")
+        page.wait_for_selector("text=1. Install cloudflared", timeout=10000)
+        shots(page, "cloudflare-install") if "shots" in globals() else None
+        page.click("button:has-text('Install cloudflared')")
+        page.wait_for_selector("button:has-text('Set up the tunnel…')", timeout=10000)
+        assert page.locator("text=cloudflared 2026.12.2 is installed").count() == 1
+        page.click("button:has-text('Set up the tunnel…')")
+        token = page.locator(".modal input[type=password]")
+        assert token.count() == 1, "the token is typed into a masked box"
+        page.click(".modal button:has-text('Set up and turn on')")
+        page.wait_for_selector(".modal .err:has-text('Paste the token first')", timeout=5000)
+        token.fill("not a token")
+        page.click(".modal button:has-text('Set up and turn on')")
+        page.wait_for_selector(".modal .err:has-text(\"isn't a Cloudflare Tunnel token\")", timeout=5000)
+        token.fill("sudo cloudflared service install eyJhIjoiMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYifQ")
+        page.click(".modal button:has-text('Set up and turn on')")
+        page.wait_for_selector(".ck-tile:has-text('Tunnel') >> text=Connected", timeout=10000)
+        assert page.locator(".modal").count() == 0 and page.locator("text=4 connections to Cloudflare").count() == 1
+        sent = [c for c in page.evaluate("window.ranCommands") if c["argv"][-1] == "cloudflared-setup"]
+        assert sent and all(c["admin"] for c in sent) and "eyJ" not in json.dumps([c["argv"] for c in page.evaluate("window.ranCommands")]), "the token is sent as input, never in a command line"
+        assert "eyJ" not in page.content(), "and it isn't left on the page"
+        body = page.inner_text("#app")
+        assert "11111111-2222-3333-4444-555555555555" in body and "media.example.org" in body and "http://localhost:8096" in body and "files.example.org /share" in body
+        assert page.locator("a[href='https://files.example.org/share']").count() == 1
+        page.click("button:has-text('Turn off')")
+        page.wait_for_selector(".ck-tile:has-text('Tunnel') >> text=Off", timeout=10000)
+        page.click("button:has-text('Turn on')")
+        page.wait_for_selector(".ck-tile:has-text('Tunnel') >> text=Connected", timeout=10000)
+        page.click("button:has-text('Replace token…')")
+        assert page.locator(".modal >> text=Replace the tunnel token").count() == 1
+        page.click(".modal button:has-text('Cancel')")
+        page.click("button:has-text('Remove…')")
+        page.wait_for_selector("button:has-text('Set up the tunnel…')", timeout=10000)
+        assert page.evaluate("window.confirmed") == ["Turn the tunnel off", "Remove the tunnel from this server"], "both are asked first"
+        asked = [c["argv"][-1] for c in page.evaluate("window.ranCommands") if str(c["argv"][-1]).startswith("cloudflared-")]
+        assert asked == ["cloudflared-install", "cloudflared-setup", "cloudflared-setup", "cloudflared-off", "cloudflared-on", "cloudflared-remove"], asked
+        page.close()
+        # A tunnel from cloudflared's own installer: shown and switched as it is, with no Replace or Remove.
+        page = open_page("""window.cfd = {installed: true, canInstall: true, systemd: true, version: "2026.12.2", unit: "cloudflared.service", ours: false, state: "active",
+            enabled: true, tunnel: "", account: "", connections: 4, said: "",
+            hostnames: [{hostname: "media.example.org", service: "http://localhost:8096", path: ""}, {hostname: "files.example.org", service: "https://192.0.2.20:8443", path: "/share"}]};""")
+        page.goto(f"{base}#/cloudflare")
+        page.wait_for_selector("text=Set up with cloudflared's own installer", timeout=10000)
+        assert page.locator("button:has-text('Turn off')").count() == 1 and page.locator("button:has-text('Replace token…'), button:has-text('Remove…')").count() == 0
+        shots(page, "cloudflare", ".ck-tile")
+        page.close()
         page = open_page('window.tsState = "Stopped";')
         page.goto(f"{base}#/tailscale")
         page.wait_for_selector("text=Tailscale is disconnected", timeout=10000)
@@ -454,4 +519,4 @@ with tempfile.TemporaryDirectory() as folder:
         browser.close()
     server.shutdown()
     assert not errors, "\n".join(errors)
-print("All 10 Network pages drew without errors; Logs (changes, services, firewall) and Settings, live traffic, checks, usage, port forwarding, web/TCP/Tailscale proxies, firewall and the Tailscale pages work.")
+print("All 11 Network pages drew without errors; Cloudflare Tunnel install, set-up, on/off and removal, Logs (changes, services, firewall) and Settings, live traffic, checks, usage, port forwarding, web/TCP/Tailscale proxies, firewall and the Tailscale pages work.")
