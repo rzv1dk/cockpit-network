@@ -3,6 +3,7 @@
 usage), and manages the firewall (ufw, as NSG-style security rules), port forwarding (nftables), the web reverse
 proxy (Caddy) and TCP/UDP proxies (socat). Every change is recorded with who made it. Run by Cockpit as root,
 one command per call; reading the status works without administrative access."""
+import base64
 import datetime
 import fcntl
 import ipaddress
@@ -16,11 +17,13 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.parse
+import urllib.request
 import uuid
 from pathlib import Path
 
-VERSION = "1.9.0"
+VERSION = "1.10.0"
 RUNNER = "/usr/local/sbin/cockpit-network-runner"
 ETC = Path("/etc/cockpit-network")
 STATE = Path("/var/lib/cockpit-network")
@@ -1385,6 +1388,238 @@ def migrate():
     return {"done": done}
 
 
+# ---------- Cloudflare Tunnel (cloudflared) ----------
+# A tunnel made in Cloudflare's dashboard runs here from its token. Network keeps the token in a root-only file and runs
+# cloudflared from a service of its own, as an account with no rights, so the token is never in a command line, a unit
+# file or a log. A tunnel service already set up with cloudflared's own installer is left as it is, and switched on and off.
+
+CFD_UNIT = "cockpit-network-cloudflared.service"
+CFD_OWN_UNIT = "cloudflared.service"          # what "cloudflared service install" makes
+CFD_ENV = ETC / "cloudflared.env"
+CFD_KEYRING = Path("/usr/share/keyrings/cloudflare-main.gpg")
+CFD_SOURCE = Path("/etc/apt/sources.list.d/cloudflared.list")
+CFD_KEY_URL = "https://pkg.cloudflare.com/cloudflare-main.gpg"
+CFD_REPO = "https://pkg.cloudflare.com/cloudflared"
+CFD_METRICS = "127.0.0.1:20241"
+CFD_TOKEN_RE = re.compile(r"[A-Za-z0-9+/_-]{40,2000}={0,2}")
+UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+
+def write_atomic(path, data, mode):
+    """Write a whole file in one step, with its access set before any of it is there."""
+    fd, name = tempfile.mkstemp(prefix=".tmp-", dir=path.parent)
+    try:
+        os.fchmod(fd, mode)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(name, path)
+    except BaseException:
+        try:
+            os.unlink(name)
+        except OSError:
+            pass
+        raise
+
+
+def cfd_token(text):
+    """(token, tunnel ID, account ID) from what was pasted: the token itself, or the whole command Cloudflare shows
+    ("sudo cloudflared service install eyJ..."). Refuses anything that isn't a tunnel token."""
+    words = [word for word in str(text or "").split() if CFD_TOKEN_RE.fullmatch(word)]
+    for word in sorted(words, key=len, reverse=True):
+        try:
+            inside = json.loads(base64.b64decode(word.replace("-", "+").replace("_", "/") + "=" * (-len(word) % 4)))
+            tunnel, account = str(inside["t"]).lower(), str(inside["a"]).lower()
+        except (ValueError, KeyError, TypeError):
+            continue
+        if UUID_RE.fullmatch(tunnel) and re.fullmatch(r"[0-9a-f]{32}", account) and isinstance(inside.get("s"), str) and inside["s"]:
+            return word, tunnel, account
+    raise RuntimeError("That isn't a Cloudflare Tunnel token. In Cloudflare's dashboard open the tunnel, choose the Debian install "
+                       "command and paste it (or just its long token) here.")
+
+
+def cfd_unit_text(binary):
+    return f"""[Unit]
+Description=Cloudflare Tunnel (set up in Cockpit Network)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+EnvironmentFile={CFD_ENV}
+ExecStart={binary} --no-autoupdate tunnel --metrics {CFD_METRICS} run
+Restart=on-failure
+RestartSec=5s
+TimeoutStartSec=0
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
+"""
+
+
+def cfd_which():
+    """The tunnel service on this server: Network's own, else one cloudflared's installer made, else ""."""
+    if (UNITS / CFD_UNIT).is_file():
+        return CFD_UNIT
+    return CFD_OWN_UNIT if (UNITS / CFD_OWN_UNIT).is_file() else ""
+
+
+def cfd_ready(ports):
+    """How many connections to Cloudflare the running tunnel has, or None when it doesn't say."""
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    for port in ports:
+        try:
+            with opener.open(f"http://127.0.0.1:{port}/ready", timeout=3) as reply:
+                text = reply.read(4096)
+        except urllib.error.HTTPError as error:  # it answers 503 while it has no connection
+            text = error.read(4096)
+        except (OSError, ValueError):
+            continue
+        try:
+            count = json.loads(text).get("readyConnections")
+        except (ValueError, AttributeError):
+            continue
+        if isinstance(count, int) and not isinstance(count, bool):
+            return count
+    return None
+
+
+def cfd_published(log):
+    """The public hostnames Cloudflare last sent this tunnel, read from cloudflared's own log:
+    [{"hostname", "service", "path"}]. They are set in Cloudflare's dashboard, not here."""
+    found = None
+    for line in log.splitlines():
+        match = re.search(r'Updated to new configuration config="((?:[^"\\]|\\.)*)"', line)
+        if not match:
+            continue
+        try:
+            config = json.loads(json.loads(f'"{match[1]}"'))
+            rules = config.get("ingress") if isinstance(config, dict) else None
+        except ValueError:
+            continue
+        if isinstance(rules, list):
+            found = [{"hostname": str(rule.get("hostname") or "")[:253], "service": str(rule.get("service") or "")[:300],
+                      "path": str(rule.get("path") or "")[:200]}
+                     for rule in rules if isinstance(rule, dict) and rule.get("hostname")]
+    return found
+
+
+def cfd_status():
+    binary = shutil.which("cloudflared")
+    unit = cfd_which()
+    systemd = has_systemd()
+    active = systemctl("is-active", unit) if unit and systemd else ""
+    out = {"installed": bool(binary), "canInstall": bool(shutil.which("apt-get")), "systemd": systemd, "version": "",
+           "unit": unit, "ours": unit == CFD_UNIT, "state": active, "enabled": bool(unit and systemd and systemctl("is-enabled", unit) == "enabled"),
+           "tunnel": "", "account": "", "connections": None, "hostnames": None, "said": ""}
+    if binary:
+        match = re.search(r"\d{4}\.\d+\.\d+", tool([binary, "--version"], timeout=10).stdout)
+        out["version"] = match[0] if match else ""
+    if unit == CFD_UNIT:
+        try:
+            _, out["tunnel"], out["account"] = cfd_token(CFD_ENV.read_text().partition("=")[2])
+        except (OSError, RuntimeError):
+            out["said"] = "Its token is missing or can't be read. Set the tunnel up again."
+    if active == "active":
+        out["connections"] = cfd_ready([20241] if unit == CFD_UNIT else range(20241, 20246))
+    if unit and systemd:
+        log = tool(["journalctl", "-u", unit, "-o", "cat", "-n", "600", "--no-pager"], timeout=20).stdout
+        out["hostnames"] = cfd_published(log)
+        if active not in ("active", "inactive") and not out["said"]:
+            lines = [line for line in log.splitlines() if " ERR " in line or "error" in line.lower()]
+            # cloudflared never logs the token; anything of its shape is cut all the same.
+            out["said"] = CFD_TOKEN_RE.sub("…", re.sub(r"^\S+Z\s+", "", lines[-1]))[:300] if lines else ""
+    return out
+
+
+def cfd_install():
+    """Install cloudflared from Cloudflare's own package source, which is added with its signing key for that source only."""
+    if shutil.which("cloudflared"):
+        return {"installed": "cloudflared"}
+    if shutil.which("apt-get") is None:
+        raise RuntimeError("Install cloudflared with your package manager, or from Cloudflare's downloads page.")
+    try:
+        with urllib.request.urlopen(CFD_KEY_URL, timeout=30) as reply:
+            key = reply.read(256 * 1024)
+    except (OSError, ValueError) as error:
+        raise RuntimeError(f"Cloudflare's package signing key couldn't be downloaded: {getattr(error, 'reason', error)}") from None
+    # A binary OpenPGP public key: its first packet is a public-key packet, in the old or the new packet format.
+    if len(key) < 200 or key[0] not in (0x99, 0x98, 0xC6):
+        raise RuntimeError("What Cloudflare's package site sent isn't a signing key, so nothing was installed.")
+    CFD_KEYRING.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+    write_atomic(CFD_KEYRING, key, 0o644)
+    write_atomic(CFD_SOURCE, f"deb [signed-by={CFD_KEYRING}] {CFD_REPO} any main\n".encode(), 0o644)
+    listed = tool(["apt-get", "-o", "DPkg::Lock::Timeout=300", "update", "-o", f"Dir::Etc::sourcelist={CFD_SOURCE}",
+                   "-o", "Dir::Etc::sourceparts=-", "-o", "APT::Get::List-Cleanup=0"], timeout=300)
+    if listed.returncode:
+        raise RuntimeError((listed.stderr or listed.stdout).strip()[-600:] or "apt couldn't read Cloudflare's package source.")
+    return apt_install("cloudflared", "Cloudflare Tunnel")
+
+
+def cfd_need_systemd():
+    if not has_systemd():
+        raise RuntimeError("This needs systemd, which isn't running here.")
+
+
+def cfd_setup(request):
+    """Set the tunnel up from its token and turn it on. The token goes only into a root-only file."""
+    cfd_need_systemd()
+    binary = shutil.which("cloudflared")
+    if not binary:
+        raise RuntimeError("cloudflared isn't installed. Install it first.")
+    token, tunnel, _ = cfd_token(request.get("token"))
+    if (UNITS / CFD_OWN_UNIT).is_file():
+        raise RuntimeError("A tunnel service set up with cloudflared's own installer is already here. Turn it on and off below, "
+                           "or remove it with \"cloudflared service uninstall\" to set one up here.")
+    ensure()
+    replaced = (UNITS / CFD_UNIT).is_file()
+    write_atomic(CFD_ENV, f"TUNNEL_TOKEN={token}\n".encode(), 0o600)
+    write_atomic(UNITS / CFD_UNIT, cfd_unit_text(binary).encode(), 0o644)
+    tool(["systemctl", "daemon-reload"], timeout=60)
+    tool(["systemctl", "enable", CFD_UNIT], timeout=60)
+    started = tool(["systemctl", "restart", "--no-block", CFD_UNIT], timeout=60)
+    if started.returncode:
+        raise RuntimeError(CFD_TOKEN_RE.sub("…", (started.stderr or started.stdout).strip())[-400:] or "The tunnel service couldn't be started.")
+    log_change("replaced the Cloudflare Tunnel token" if replaced else "set up a Cloudflare Tunnel",
+               f"Tunnel {tunnel}\nThe token itself isn't recorded.", "Cloudflare Tunnel")
+    return {"changed": "set up", "tunnel": tunnel}
+
+
+def cfd_switch(on):
+    cfd_need_systemd()
+    unit = cfd_which()
+    if not unit:
+        raise RuntimeError("No tunnel is set up yet.")
+    done = tool(["systemctl", "enable" if on else "disable", "--now", "--no-block", unit], timeout=60)
+    if done.returncode:
+        raise RuntimeError((done.stderr or done.stdout).strip()[-400:] or "The tunnel service couldn't be changed.")
+    log_change("turned the Cloudflare Tunnel on" if on else "turned the Cloudflare Tunnel off", unit, "Cloudflare Tunnel")
+    return {"changed": "on" if on else "off"}
+
+
+def cfd_remove():
+    """Take away the tunnel Network set up: its service and its token. cloudflared itself stays installed."""
+    cfd_need_systemd()
+    if not (UNITS / CFD_UNIT).is_file():
+        raise RuntimeError("Network didn't set this tunnel up, so it isn't removed here. Use \"cloudflared service uninstall\".")
+    tool(["systemctl", "disable", "--now", CFD_UNIT], timeout=90)
+    for path in (UNITS / CFD_UNIT, CFD_ENV):
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+    tool(["systemctl", "daemon-reload"], timeout=60)
+    log_change("removed the Cloudflare Tunnel", "Its service and saved token are gone. The tunnel still exists in Cloudflare's dashboard.",
+               "Cloudflare Tunnel")
+    return {"changed": "removed"}
+
+
 # ---------- Tailscale auth key ----------
 
 TSKEY_RE = re.compile(r"tskey-[A-Za-z0-9]+-[A-Za-z0-9-]{8,200}(\?[A-Za-z0-9=&_.-]{1,200})?")
@@ -1465,7 +1700,7 @@ def activity(hours):
                         "message": " · ".join(filter(None, [f"by {record['user']}" if record.get("user") else "", record.get("error", "")]))[:300],
                         "ref": record.get("id")})
     if has_systemd():
-        units = ["caddy.service", "tailscaled.service", "vnstat.service", "cockpit-network-*"]
+        units = ["caddy.service", "tailscaled.service", "vnstat.service", "cloudflared.service", "cockpit-network-*"]
         for e in journal_json([f"--since=@{since}", *[a for u in units for a in ("-u", u)]], 1500):
             unit, message = e.get("UNIT") or e.get("_SYSTEMD_UNIT") or "", e["MESSAGE"]
             failed = e.get("JOB_RESULT") == "failed" or "Failed with result" in message
@@ -1512,7 +1747,7 @@ def main(args):
     if args == ["logs-clear"]:
         return logs_clear()
     request = None
-    if args[:1] in (["forwarding-change"], ["proxy-change"], ["tailscale-key"]):
+    if args[:1] in (["forwarding-change"], ["proxy-change"], ["tailscale-key"], ["cloudflared-setup"]):
         request = json.loads(sys.stdin.read(256 * 1024) or "{}")
         if not isinstance(request, dict):
             raise RuntimeError("Invalid request.")
@@ -1523,11 +1758,14 @@ def main(args):
         # Only to finish a firewall change made before the move, still waiting to be kept.
         "firewall-confirm": firewall_confirm, "firewall-revert": firewall_revert,
         "caddy-install": lambda: apt_install("caddy", "Proxy"), "socat-install": lambda: apt_install("socat", "Proxy"),
+        "cloudflared": cfd_status, "cloudflared-install": cfd_install, "cloudflared-on": lambda: cfd_switch(True),
+        "cloudflared-off": lambda: cfd_switch(False), "cloudflared-remove": cfd_remove,
     }
     if args[:1] in (["firewall-rules"], ["firewall-enable"], ["firewall-settings"], ["firewall-disable"], ["firewall-install"],
                     ["firewall-counters-reset"]):
         raise RuntimeError("The firewall is managed in Security now (Security > Firewall).")
-    with_request = {"forwarding-change": fwd_change, "proxy-change": proxy_change, "tailscale-key": tailscale_key}
+    with_request = {"forwarding-change": fwd_change, "proxy-change": proxy_change, "tailscale-key": tailscale_key,
+                    "cloudflared-setup": cfd_setup}
     if len(args) == 1 and args[0] in commands:
         return commands[args[0]]()
     if len(args) == 1 and args[0] in with_request:
@@ -1548,7 +1786,7 @@ def main(args):
 if __name__ == "__main__":
     try:
         lock = None
-        if sys.argv[1:2] and sys.argv[1] not in ("status", "usage", "version", "firewall", "forwarding", "proxy", "connections", "checks", "logs", "log", "about"):
+        if sys.argv[1:2] and sys.argv[1] not in ("status", "usage", "version", "firewall", "forwarding", "proxy", "connections", "checks", "logs", "log", "about", "cloudflared"):
             ensure()
             lock = open(STATE / "lock", "w")
             fcntl.flock(lock, fcntl.LOCK_EX)

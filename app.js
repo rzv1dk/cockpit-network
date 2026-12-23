@@ -162,7 +162,7 @@ function confirmModal(title, message, label, action, extra) {
 
 const S = {
     page: "status", admin: null, installed: null,
-    net: null, usage: null, conns: null, fwd: null, proxy: null, serve: null, checks: null,
+    net: null, usage: null, conns: null, fwd: null, proxy: null, serve: null, checks: null, cfd: null,
     rates: {}, counters: null, showLoopback: false, usageIface: "", usagePeriod: "day",
     fw: null, fwError: "", fwBusy: false, fwDirection: "inbound", fwSearch: "", fwWorking: false,
     status: null, prefs: null, err: {}, busy: {}, q: "",
@@ -215,7 +215,7 @@ function schedulePoll() {
 const NAV = [
     ["", [["status", "Overview", "pulse"], ["usage", "Usage", "chart"]]],
     ["Protect", [["firewall", "Firewall", "shield"]]],
-    ["Publish", [["forwarding", "Port forwarding", "forward"], ["proxy", "Reverse proxy", "proxy"]]],
+    ["Publish", [["forwarding", "Port forwarding", "forward"], ["proxy", "Reverse proxy", "proxy"], ["cloudflare", "Cloudflare Tunnel", "globe"]]],
     ["Tailscale", [["tailscale", "Connection", "tailscale"], ["devices", "Devices", "devices"], ["tailscale-settings", "Options", "gear"]]],
     ["System", [["logs", "Logs", "logs"], ["settings", "Settings", "gear"]]],
 ];
@@ -635,6 +635,7 @@ function loadPage() {
     if (S.page === "firewall" && S.admin === true) void loadFirewall();
     if (S.page === "forwarding") void loadForwarding();
     if (S.page === "proxy") void loadProxy();
+    if (S.page === "cloudflare") void loadCloudflare();
     if (S.page === "logs") void loadLogs();
     if (S.page === "settings") void loadAbout();
 }

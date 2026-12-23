@@ -585,3 +585,94 @@ PAGES.settings = () => {
                 ". Removing it leaves forwarding, proxies and Tailscale running as they are; the firewall is Security's.")),
     ];
 };
+
+/* ---------- Cloudflare Tunnel (cloudflared) ---------- */
+let cloudflareTimer = null;
+async function loadCloudflare() {
+    if (S.admin !== true) return;
+    try { S.cfd = await NET.cloudflared(); delete S.err.cfd } catch (e) { S.err.cfd = e.message }
+    render();
+    // While it is starting, or on with no connection yet, look again shortly.
+    clearTimeout(cloudflareTimer);
+    const settling = S.cfd && (S.cfd.state === "activating" || (S.cfd.state === "active" && !S.cfd.connections));
+    if (S.page === "cloudflare") cloudflareTimer = setTimeout(() => { if (S.page === "cloudflare" && !document.hidden) void loadCloudflare() }, settling ? 3000 : 15000);
+}
+function cloudflareDo(call, done) { return doChange("cfd", call, done, loadCloudflare) }
+
+/* The token is typed here and sent straight to the helper, which keeps it in a root-only file. It is never shown again. */
+function cloudflareSetup(replacing) {
+    const token = h("input", { type: "password", autocomplete: "off", spellcheck: "false", placeholder: "sudo cloudflared service install eyJ…", "aria-label": "Tunnel token or install command" });
+    modal(replacing ? "Replace the tunnel token" : "Set up the tunnel", h("div", { class: "form" },
+        ...field("Token", token, helpText("Paste the install command Cloudflare shows for Debian, or just its long token. ",
+            "The token is saved in a file only root can read, and isn't shown again or written to any log.")),
+        ...field("", helpText(replacing ? "The tunnel restarts with the new token. Use this to move this server to another tunnel, or after refreshing the token in Cloudflare."
+            : "The tunnel is turned on straight away and starts with the server from then on."))),
+    replacing ? "Replace and restart" : "Set up and turn on", async () => {
+        if (!token.value.trim()) throw new Error("Paste the token first.");
+        const result = await NET.cloudflaredSetup(token.value);
+        token.value = "";
+        toast(`Tunnel ${result.tunnel.slice(0, 8)}… is set up and starting.`);
+        await loadCloudflare();
+    });
+}
+
+PAGES.cloudflare = () => {
+    const c = S.cfd;
+    const head = title("Cloudflare Tunnel", "Publish services on this server through Cloudflare, with no ports opened on your router: cloudflared connects out to Cloudflare, and Cloudflare sends visitors down that connection.",
+        iconBtn("refresh", "Reload", () => loadCloudflare()));
+    if (S.admin !== true) return [head, note("info", "Turn on administrative access in Cockpit's top bar to manage the tunnel.")];
+    if (!c) return [head, S.err.cfd ? note("bad", S.err.cfd) : loading()];
+    const busy = Boolean(S.busy.cfd);
+    const dash = h("a", { href: "https://one.dash.cloudflare.com/", target: "_blank", rel: "noopener noreferrer" }, "Cloudflare's dashboard ↗");
+    const steps = h("ol", { class: "steps" },
+        h("li", {}, "In ", dash, ", open Networks, then Tunnels, and create a tunnel of the Cloudflared kind (or open one you have)."),
+        h("li", {}, "Choose Debian as the system. Cloudflare shows an install command ending in a long token: copy it."),
+        h("li", {}, "Paste it here. Then, back in the dashboard, add a public hostname for each service, such as http://localhost:8096."));
+    if (!c.installed) return [head,
+        panel("1. Install cloudflared", h("p", {}, "cloudflared is Cloudflare's connector. It is installed from Cloudflare's own package source (pkg.cloudflare.com), which is added to this server with its signing key, so it is kept up to date with your other packages."),
+            h("div", { class: "toolbar" }, button(busy ? "Installing…" : "Install cloudflared", () => void cloudflareDo(() => NET.cloudflaredInstall(), "Installed cloudflared."), { kind: "primary", disabled: busy || !c.canInstall }),
+                c.canInstall ? null : h("span", { class: "sub" }, "This server has no apt: install cloudflared with its own package manager, then reload."))),
+        panel("2. Set up the tunnel", steps)];
+    if (!c.unit) return [head,
+        panel("Set up the tunnel", h("p", {}, `cloudflared ${c.version} is installed. A tunnel is made in Cloudflare's dashboard and runs here from its token.`), steps,
+            c.systemd ? h("div", { class: "toolbar" }, button("Set up the tunnel…", () => cloudflareSetup(false), { kind: "primary", disabled: busy }))
+                : note("warn", "This needs systemd, which isn't running on this server."))];
+    const on = c.state === "active" || c.state === "activating";
+    const [label, kind, sub] = c.state === "active"
+        ? (c.connections === null ? ["Running", "green", "it doesn't report its connections"] : c.connections > 0 ? ["Connected", "green", `${c.connections} connection${c.connections === 1 ? "" : "s"} to Cloudflare`] : ["Not connected", "amber", "running, with no connection to Cloudflare yet"])
+        : c.state === "activating" ? ["Starting…", "amber", "connecting to Cloudflare"]
+        : c.state === "failed" ? ["Failed", "red", "the service stopped with an error"] : ["Off", "slate", c.enabled ? "stopped" : "stopped, and not started with the server"];
+    const names = c.hostnames;
+    return [head,
+        c.said ? note("bad", c.said) : null,
+        Kit.tiles([
+            { icon: icon("power"), color: kind, label: "Tunnel", value: label, sub },
+            { icon: icon("globe"), color: "blue", label: "Public hostnames", value: names ? String(names.length) : "Not known", sub: names ? "set in Cloudflare's dashboard" : "not received yet" },
+            { icon: icon("server"), color: "teal", label: "cloudflared", value: c.version || "Not known", sub: c.enabled ? "starts with the server" : "doesn't start with the server" }], "Cloudflare Tunnel"),
+        panel("Tunnel",
+            h("dl", { class: "facts" },
+                fact("Tunnel ID", c.tunnel || (c.ours ? "" : "Set up with cloudflared's own installer")),
+                c.account ? fact("Cloudflare account", c.account) : null,
+                fact("Service", c.unit)),
+            h("div", { class: "toolbar" },
+                on ? button(busy ? "Working…" : "Turn off", async () => {
+                        if (await ask("Everything published through this tunnel stops being reachable from the internet until you turn it on again. It also stays off after a restart.", { title: "Turn the tunnel off", label: "Turn off", danger: true }))
+                            void cloudflareDo(() => NET.cloudflaredOff(), "The tunnel is off.");
+                    }, { disabled: busy })
+                    : button(busy ? "Working…" : "Turn on", () => void cloudflareDo(() => NET.cloudflaredOn(), "The tunnel is starting."), { kind: "primary", disabled: busy }),
+                c.ours ? button("Replace token…", () => cloudflareSetup(true), { disabled: busy }) : null,
+                c.ours ? button("Remove…", async () => {
+                    if (await ask("The tunnel's service and its saved token are removed from this server, and what it published stops being reachable. cloudflared stays installed, and the tunnel itself stays in Cloudflare's dashboard.", { title: "Remove the tunnel from this server", label: "Remove", danger: true }))
+                        void cloudflareDo(() => NET.cloudflaredRemove(), "The tunnel was removed from this server.");
+                }, { kind: "danger", disabled: busy }) : null),
+            c.ours ? null : h("p", { class: "help" }, "This tunnel was set up with cloudflared's own installer, so Network turns it on and off as it is. Its token sits in that service's file.")),
+        h("div", { class: "panel" },
+            h("div", { class: "panel-title" }, "Public hostnames", h("span", { class: "spacer" }), dash),
+            names && names.length ? h("table", { class: "grid" },
+                h("thead", {}, h("tr", {}, ["Address", "Sends to"].map(t => h("th", {}, t)))),
+                h("tbody", {}, names.map(row => h("tr", {},
+                    h("td", { class: "mono" }, h("a", { href: `https://${row.hostname}${row.path && row.path.startsWith("/") ? row.path : ""}`, target: "_blank", rel: "noopener noreferrer" }, row.hostname + (row.path ? ` ${row.path}` : ""))),
+                    h("td", { class: "mono" }, row.service)))))
+                : h("p", { class: "empty" }, names ? "No public hostname yet. Add one to the tunnel in Cloudflare's dashboard." : "Nothing received from Cloudflare yet. The list fills in once the tunnel has connected."),
+            h("p", { class: "help" }, "Public hostnames are added and changed in Cloudflare's dashboard (the tunnel's Public Hostname tab), and reach this server within seconds. This list is what Cloudflare last sent, read from cloudflared's log. \"localhost\" in Sends to means this server."))];
+};
