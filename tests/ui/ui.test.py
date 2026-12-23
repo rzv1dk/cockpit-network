@@ -458,22 +458,25 @@ with tempfile.TemporaryDirectory() as folder:
         page = open_page('window.noCloudflared = true;')
         page.goto(f"{base}#/cloudflare")
         page.wait_for_selector("text=1. Install cloudflared", timeout=10000)
+        token = page.locator("#app input[type=password]")
+        assert token.count() == 1, "the token box is on the page before cloudflared is installed"
+        assert page.locator("button:has-text('Install cloudflared and set up')").count() == 1
         shots(page, "cloudflare-install") if "shots" in globals() else None
-        page.click("button:has-text('Install cloudflared')")
-        page.wait_for_selector("button:has-text('Set up the tunnel…')", timeout=10000)
+        token = page.locator("#app input[type=password]")
+        page.click("button:text-is('Install cloudflared')")
+        page.wait_for_selector("button:has-text('Set up and turn on')", timeout=10000)
         assert page.locator("text=cloudflared 2026.12.2 is installed").count() == 1
-        page.click("button:has-text('Set up the tunnel…')")
-        token = page.locator(".modal input[type=password]")
-        assert token.count() == 1, "the token is typed into a masked box"
-        page.click(".modal button:has-text('Set up and turn on')")
-        page.wait_for_selector(".modal .err:has-text('Paste the token first')", timeout=5000)
+        page.click("button:has-text('Set up and turn on')")
+        page.wait_for_selector("text=Paste the token first", timeout=5000)
         token.fill("not a token")
-        page.click(".modal button:has-text('Set up and turn on')")
-        page.wait_for_selector(".modal .err:has-text(\"isn't a Cloudflare Tunnel token\")", timeout=5000)
+        page.click("button:has-text('Set up and turn on')")
+        page.wait_for_selector("text=isn't a Cloudflare Tunnel token", timeout=5000)
+        page.wait_for_selector("button:has-text('Set up and turn on'):not([disabled])", timeout=5000)
+        assert token.input_value() == "not a token", "what was pasted stays in the box after an error"
         token.fill("sudo cloudflared service install eyJhIjoiMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYifQ")
-        page.click(".modal button:has-text('Set up and turn on')")
+        page.click("button:has-text('Set up and turn on')")
         page.wait_for_selector(".ck-tile:has-text('Tunnel') >> text=Connected", timeout=10000)
-        assert page.locator(".modal").count() == 0 and page.locator("text=4 connections to Cloudflare").count() == 1
+        assert page.locator("text=4 connections to Cloudflare").count() == 1
         sent = [c for c in page.evaluate("window.ranCommands") if c["argv"][-1] == "cloudflared-setup"]
         assert sent and all(c["admin"] for c in sent) and "eyJ" not in json.dumps([c["argv"] for c in page.evaluate("window.ranCommands")]), "the token is sent as input, never in a command line"
         assert "eyJ" not in page.content(), "and it isn't left on the page"
@@ -488,10 +491,22 @@ with tempfile.TemporaryDirectory() as folder:
         assert page.locator(".modal >> text=Replace the tunnel token").count() == 1
         page.click(".modal button:has-text('Cancel')")
         page.click("button:has-text('Remove…')")
-        page.wait_for_selector("button:has-text('Set up the tunnel…')", timeout=10000)
+        page.wait_for_selector("button:has-text('Set up and turn on')", timeout=10000)
+        assert page.locator("#app input[type=password]").input_value() == "", "the box is empty again"
         assert page.evaluate("window.confirmed") == ["Turn the tunnel off", "Remove the tunnel from this server"], "both are asked first"
         asked = [c["argv"][-1] for c in page.evaluate("window.ranCommands") if str(c["argv"][-1]).startswith("cloudflared-")]
         assert asked == ["cloudflared-install", "cloudflared-setup", "cloudflared-setup", "cloudflared-off", "cloudflared-on", "cloudflared-remove"], asked
+        page.close()
+        # Token first: pasted before cloudflared is installed, one button installs and sets up.
+        page = open_page('window.noCloudflared = true;')
+        page.goto(f"{base}#/cloudflare")
+        page.wait_for_selector("button:has-text('Install cloudflared and set up')", timeout=10000)
+        page.fill("#app input[type=password]", "eyJhIjoiMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYifQ")
+        page.click("button:has-text('Install cloudflared and set up')")
+        page.wait_for_selector(".ck-tile:has-text('Tunnel') >> text=Connected", timeout=10000)
+        asked = [c["argv"][-1] for c in page.evaluate("window.ranCommands") if str(c["argv"][-1]).startswith("cloudflared-")]
+        assert asked == ["cloudflared-install", "cloudflared-setup"], asked
+        assert "eyJ" not in page.content() and "eyJ" not in json.dumps([c["argv"] for c in page.evaluate("window.ranCommands")])
         page.close()
         # A tunnel from cloudflared's own installer: shown and switched as it is, with no Replace or Remove.
         page = open_page("""window.cfd = {installed: true, canInstall: true, systemd: true, version: "2026.12.2", unit: "cloudflared.service", ours: false, state: "active",

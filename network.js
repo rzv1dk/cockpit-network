@@ -616,6 +616,28 @@ function cloudflareSetup(replacing) {
     });
 }
 
+/* The token box on the page itself. One box is kept across redraws, so what was pasted stays while cloudflared installs or the page refreshes. */
+const cfdToken = h("input", { type: "password", autocomplete: "off", spellcheck: "false", placeholder: "sudo cloudflared service install eyJ…", "aria-label": "Tunnel token or install command", "data-fk": "cfd-token" });
+function cloudflareApply() {
+    if (!cfdToken.value.trim()) return toast("Paste the token first.", true);
+    return cloudflareDo(async () => {
+        if (!S.cfd.installed) { await NET.cloudflaredInstall(); S.cfd = await NET.cloudflared() }
+        const result = await NET.cloudflaredSetup(cfdToken.value);
+        cfdToken.value = "";
+        return result;
+    }, result => `Tunnel ${result.tunnel.slice(0, 8)}… is set up and starting.`);
+}
+function cloudflareTokenForm(c, busy) {
+    if (!c.systemd) return note("warn", "This needs systemd, which isn't running on this server.");
+    const needsInstall = !c.installed;
+    return [h("div", { class: "form" },
+            ...field("Tunnel token", cfdToken, helpText("Paste the install command Cloudflare shows for Debian, or just its long token. ",
+                "The token is saved in a file only root can read, and isn't shown again or written to any log."))),
+        h("div", { class: "toolbar" },
+            button(busy ? "Working…" : needsInstall ? "Install cloudflared and set up" : "Set up and turn on", () => void cloudflareApply(), { kind: "primary", disabled: busy || (needsInstall && !c.canInstall) }),
+            h("span", { class: "sub" }, needsInstall ? "cloudflared is installed first, then the tunnel is turned on." : "The tunnel is turned on straight away and starts with the server from then on."))];
+}
+
 PAGES.cloudflare = () => {
     const c = S.cfd;
     const head = title("Cloudflare Tunnel", "Publish services on this server through Cloudflare, with no ports opened on your router: cloudflared connects out to Cloudflare, and Cloudflare sends visitors down that connection.",
@@ -630,13 +652,12 @@ PAGES.cloudflare = () => {
         h("li", {}, "Paste it here. Then, back in the dashboard, add a public hostname for each service, such as http://localhost:8096."));
     if (!c.installed) return [head,
         panel("1. Install cloudflared", h("p", {}, "cloudflared is Cloudflare's connector. It is installed from Cloudflare's own package source (pkg.cloudflare.com), which is added to this server with its signing key, so it is kept up to date with your other packages."),
-            h("div", { class: "toolbar" }, button(busy ? "Installing…" : "Install cloudflared", () => void cloudflareDo(() => NET.cloudflaredInstall(), "Installed cloudflared."), { kind: "primary", disabled: busy || !c.canInstall }),
+            h("div", { class: "toolbar" }, button(busy ? "Installing…" : "Install cloudflared", () => void cloudflareDo(() => NET.cloudflaredInstall(), "Installed cloudflared."), { disabled: busy || !c.canInstall }),
                 c.canInstall ? null : h("span", { class: "sub" }, "This server has no apt: install cloudflared with its own package manager, then reload."))),
-        panel("2. Set up the tunnel", steps)];
+        panel("2. Set up the tunnel", steps, cloudflareTokenForm(c, busy))];
     if (!c.unit) return [head,
         panel("Set up the tunnel", h("p", {}, `cloudflared ${c.version} is installed. A tunnel is made in Cloudflare's dashboard and runs here from its token.`), steps,
-            c.systemd ? h("div", { class: "toolbar" }, button("Set up the tunnel…", () => cloudflareSetup(false), { kind: "primary", disabled: busy }))
-                : note("warn", "This needs systemd, which isn't running on this server."))];
+            cloudflareTokenForm(c, busy))];
     const on = c.state === "active" || c.state === "activating";
     const [label, kind, sub] = c.state === "active"
         ? (c.connections === null ? ["Running", "green", "it doesn't report its connections"] : c.connections > 0 ? ["Connected", "green", `${c.connections} connection${c.connections === 1 ? "" : "s"} to Cloudflare`] : ["Not connected", "amber", "running, with no connection to Cloudflare yet"])
