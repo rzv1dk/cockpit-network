@@ -191,7 +191,10 @@ async function load(...what) {
         if (S.admin !== true) { S.prefs = null; delete S.err.prefs }
         else try { S.prefs = await TS.prefs(); delete S.err.prefs } catch (e) { S.err.prefs = e.message }
         // The rules are a large answer on a big tailnet, so they are read for the Devices page only.
-        if (S.status?.state === "Running" && S.page === "devices") try { S.rules = await TS.rules() } catch { S.rules = null }
+        if (S.status?.state === "Running" && S.page === "devices") {
+            render();  // the devices show at once; what each may reach here fills in when the rules arrive
+            try { S.rules = await TS.rules() } catch { S.rules = null }
+        }
     }
     render();
     schedulePoll();
