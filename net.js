@@ -56,6 +56,7 @@ const NET = (() => {
         caddyInstall: () => call(["caddy-install"]),
         cloudflared: () => call(["cloudflared"]),
         cloudflaredInstall: () => call(["cloudflared-install"]),
+        cloudflaredUpdate: () => call(["cloudflared-update"]),
         cloudflaredSetup: token => send("cloudflared-setup", { token }),
         cloudflaredOn: () => call(["cloudflared-on"]),
         cloudflaredOff: () => call(["cloudflared-off"]),

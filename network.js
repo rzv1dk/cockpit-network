@@ -638,6 +638,17 @@ function cloudflareTokenForm(c, busy) {
             h("span", { class: "sub" }, needsInstall ? "cloudflared is installed first, then the tunnel is turned on." : "The tunnel is turned on straight away and starts with the server from then on."))];
 }
 
+/* Update cloudflared itself from its package source. A running tunnel is restarted onto the new version. */
+async function cloudflareUpdate(c) {
+    const on = c.state === "active" || c.state === "activating";
+    if (on && !await ask("If a newer cloudflared is found it is installed and the tunnel restarts onto it, so what it publishes drops for a few seconds.", { title: "Update cloudflared", label: "Update" })) return;
+    void cloudflareDo(() => NET.cloudflaredUpdate(), r => !r.updated ? `cloudflared ${r.to} is already the newest.`
+        : `Updated cloudflared from ${r.from || "?"} to ${r.to}.${r.restarted ? " The tunnel restarted onto it." : ""}`);
+}
+function cloudflareUpdateButton(c, busy) {
+    return c.canUpdate ? button(busy ? "Working…" : c.latest ? `Update cloudflared to ${c.latest}` : "Update cloudflared", () => void cloudflareUpdate(c), { disabled: busy, kind: c.latest ? "primary" : undefined }) : null;
+}
+
 PAGES.cloudflare = () => {
     const c = S.cfd;
     const head = title("Cloudflare Tunnel", "Publish services on this server through Cloudflare, with no ports opened on your router: cloudflared connects out to Cloudflare, and Cloudflare sends visitors down that connection.",
@@ -657,7 +668,9 @@ PAGES.cloudflare = () => {
         panel("2. Set up the tunnel", steps, cloudflareTokenForm(c, busy))];
     if (!c.unit) return [head,
         panel("Set up the tunnel", h("p", {}, `cloudflared ${c.version} is installed. A tunnel is made in Cloudflare's dashboard and runs here from its token.`), steps,
-            cloudflareTokenForm(c, busy))];
+            cloudflareTokenForm(c, busy)),
+        c.canUpdate ? panel("cloudflared", h("p", {}, c.latest ? `Version ${c.latest} is available.` : "Checks Cloudflare's package source for a newer version and installs it."),
+            h("div", { class: "toolbar" }, cloudflareUpdateButton(c, busy))) : null];
     const on = c.state === "active" || c.state === "activating";
     const [label, kind, sub] = c.state === "active"
         ? (c.connections === null ? ["Running", "green", "it doesn't report its connections"] : c.connections > 0 ? ["Connected", "green", `${c.connections} connection${c.connections === 1 ? "" : "s"} to Cloudflare`] : ["Not connected", "amber", "running, with no connection to Cloudflare yet"])
@@ -669,7 +682,7 @@ PAGES.cloudflare = () => {
         Kit.tiles([
             { icon: icon("power"), color: kind, label: "Tunnel", value: label, sub },
             { icon: icon("globe"), color: "blue", label: "Public hostnames", value: names ? String(names.length) : "Not known", sub: names ? "set in Cloudflare's dashboard" : "not received yet" },
-            { icon: icon("server"), color: "teal", label: "cloudflared", value: c.version || "Not known", sub: c.enabled ? "starts with the server" : "doesn't start with the server" }], "Cloudflare Tunnel"),
+            { icon: icon("server"), color: "teal", label: "cloudflared", value: c.version || "Not known", sub: c.latest ? `${c.latest} is available` : c.enabled ? "starts with the server" : "doesn't start with the server" }], "Cloudflare Tunnel"),
         panel("Tunnel",
             h("dl", { class: "facts" },
                 fact("Tunnel ID", c.tunnel || (c.ours ? "" : "Set up with cloudflared's own installer")),
@@ -681,6 +694,7 @@ PAGES.cloudflare = () => {
                             void cloudflareDo(() => NET.cloudflaredOff(), "The tunnel is off.");
                     }, { disabled: busy })
                     : button(busy ? "Working…" : "Turn on", () => void cloudflareDo(() => NET.cloudflaredOn(), "The tunnel is starting."), { kind: "primary", disabled: busy }),
+                cloudflareUpdateButton(c, busy),
                 c.ours ? button("Replace token…", () => cloudflareSetup(true), { disabled: busy }) : null,
                 c.ours ? button("Remove…", async () => {
                     if (await ask("The tunnel's service and its saved token are removed from this server, and what it published stops being reachable. cloudflared stays installed, and the tunnel itself stays in Cloudflare's dashboard.", { title: "Remove the tunnel from this server", label: "Remove", danger: true }))

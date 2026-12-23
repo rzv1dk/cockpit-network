@@ -23,7 +23,7 @@ import urllib.request
 import uuid
 from pathlib import Path
 
-VERSION = "1.10.2"
+VERSION = "1.11.0"
 RUNNER = "/usr/local/sbin/cockpit-network-runner"
 ETC = Path("/etc/cockpit-network")
 STATE = Path("/var/lib/cockpit-network")
@@ -1510,6 +1510,23 @@ def cfd_published(log):
     return found
 
 
+def cfd_version(binary):
+    match = re.search(r"\d{4}\.\d+\.\d+", tool([binary, "--version"], timeout=10).stdout)
+    return match[0] if match else ""
+
+
+def cfd_packaged():
+    """Whether cloudflared here is an apt package, which is what Update can update."""
+    return tool(["dpkg-query", "-W", "-f=${Status}", "cloudflared"], timeout=20).stdout.strip() == "install ok installed"
+
+
+def cfd_newer(offered, current):
+    try:
+        return tuple(int(n) for n in offered.split(".")) > tuple(int(n) for n in current.split("."))
+    except ValueError:
+        return False
+
+
 def cfd_status():
     binary = shutil.which("cloudflared")
     unit = cfd_which()
@@ -1517,10 +1534,15 @@ def cfd_status():
     active = systemctl("is-active", unit) if unit and systemd else ""
     out = {"installed": bool(binary), "canInstall": bool(shutil.which("apt-get")), "systemd": systemd, "version": "",
            "unit": unit, "ours": unit == CFD_UNIT, "state": active, "enabled": bool(unit and systemd and systemctl("is-enabled", unit) == "enabled"),
-           "tunnel": "", "account": "", "connections": None, "hostnames": None, "said": ""}
+           "tunnel": "", "account": "", "connections": None, "hostnames": None, "said": "", "canUpdate": False, "latest": ""}
     if binary:
-        match = re.search(r"\d{4}\.\d+\.\d+", tool([binary, "--version"], timeout=10).stdout)
-        out["version"] = match[0] if match else ""
+        out["version"] = cfd_version(binary)
+        out["canUpdate"] = out["canInstall"] and cfd_packaged()
+        if out["canUpdate"]:
+            # What apt last saw on offer; it is as fresh as the server's last package refresh.
+            offered = re.search(r"Candidate:\s*(\d{4}\.\d+\.\d+)", tool(["apt-cache", "policy", "cloudflared"], timeout=20).stdout)
+            if offered and cfd_newer(offered[1], out["version"]):
+                out["latest"] = offered[1]
     if unit == CFD_UNIT:
         try:
             _, out["tunnel"], out["account"] = cfd_token(CFD_ENV.read_text().partition("=")[2])
@@ -1574,6 +1596,36 @@ def cfd_install():
     if listed.returncode:
         raise RuntimeError((listed.stderr or listed.stdout).strip()[-600:] or "apt couldn't read Cloudflare's package source.")
     return apt_install("cloudflared", "Cloudflare Tunnel")
+
+
+def cfd_update():
+    """Bring cloudflared up to the newest version its package source has, and restart a running tunnel onto it."""
+    binary = shutil.which("cloudflared")
+    if not binary:
+        raise RuntimeError("cloudflared isn't installed.")
+    if shutil.which("apt-get") is None:
+        raise RuntimeError("Update cloudflared with your package manager.")
+    if not cfd_packaged():
+        raise RuntimeError("cloudflared here didn't come from a package, so it can't be updated from this page. Update it the way it was installed.")
+    before = cfd_version(binary)
+    refresh = ["apt-get", "-o", "DPkg::Lock::Timeout=300", "update"]
+    if CFD_SOURCE.is_file():  # only Cloudflare's source needs reading again
+        refresh += ["-o", f"Dir::Etc::sourcelist={CFD_SOURCE}", "-o", "Dir::Etc::sourceparts=-", "-o", "APT::Get::List-Cleanup=0"]
+    listed = tool(refresh, timeout=300)
+    if listed.returncode:
+        raise RuntimeError((listed.stderr or listed.stdout).strip()[-600:] or "apt couldn't read the package source.")
+    done = tool(["apt-get", "-o", "DPkg::Lock::Timeout=300", "install", "-y", "--only-upgrade", "cloudflared"], timeout=900)
+    if done.returncode:
+        raise RuntimeError((done.stderr or done.stdout).strip()[-600:] or "apt couldn't update cloudflared.")
+    after = cfd_version(shutil.which("cloudflared") or binary)
+    restarted = False
+    if after != before:
+        unit = cfd_which()
+        if unit and has_systemd() and systemctl("is-active", unit) in ("active", "activating"):
+            restarted = tool(["systemctl", "restart", "--no-block", unit], timeout=60).returncode == 0
+        log_change(f"updated cloudflared from {before or 'an unknown version'} to {after or 'an unknown version'}",
+                   done.stdout.strip()[-2000:] + ("\nThe tunnel was restarted onto it." if restarted else ""), "Cloudflare Tunnel")
+    return {"from": before, "to": after, "updated": after != before, "restarted": restarted}
 
 
 def cfd_need_systemd():
@@ -1772,7 +1824,7 @@ def main(args):
         # Only to finish a firewall change made before the move, still waiting to be kept.
         "firewall-confirm": firewall_confirm, "firewall-revert": firewall_revert,
         "caddy-install": lambda: apt_install("caddy", "Proxy"), "socat-install": lambda: apt_install("socat", "Proxy"),
-        "cloudflared": cfd_status, "cloudflared-install": cfd_install, "cloudflared-on": lambda: cfd_switch(True),
+        "cloudflared": cfd_status, "cloudflared-install": cfd_install, "cloudflared-update": cfd_update, "cloudflared-on": lambda: cfd_switch(True),
         "cloudflared-off": lambda: cfd_switch(False), "cloudflared-remove": cfd_remove,
     }
     if args[:1] in (["firewall-rules"], ["firewall-enable"], ["firewall-settings"], ["firewall-disable"], ["firewall-install"],

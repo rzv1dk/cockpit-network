@@ -117,6 +117,7 @@ window.stubSpawn = (argv, input, opts) => {
             state: "", enabled: false, tunnel: "", account: "", connections: null, hostnames: null, said: ""};
         if (c === "cloudflared") return JSON.stringify({...cfd, version: cfd.installed ? cfd.version : ""});
         if (c === "cloudflared-install") { cfd.installed = true; return JSON.stringify({installed: "cloudflared"}); }
+        if (c === "cloudflared-update") { const from = cfd.version, to = cfd.latest || cfd.version; Object.assign(cfd, {version: to, latest: ""}); return JSON.stringify({from, to, updated: from !== to, restarted: from !== to && cfd.state === "active"}); }
         if (c === "cloudflared-setup") {
             window.cfdSetups = (window.cfdSetups || 0) + 1; window.cfdTokenLength = String(req.token || "").length;
             if (!/eyJ/.test(req.token || "")) return { fail: "That isn't a Cloudflare Tunnel token.", status: 1 };
@@ -506,6 +507,18 @@ with tempfile.TemporaryDirectory() as folder:
         page.wait_for_selector(".ck-tile:has-text('Tunnel') >> text=Connected", timeout=10000)
         asked = [c["argv"][-1] for c in page.evaluate("window.ranCommands") if str(c["argv"][-1]).startswith("cloudflared-")]
         assert asked == ["cloudflared-install", "cloudflared-setup"], asked
+        # Updating cloudflared itself: offered by name when a newer one is known, asked first while the tunnel is on.
+        assert page.locator("button:has-text('Update cloudflared')").count() == 0, "not offered when it can't be updated here"
+        page.evaluate("Object.assign(window.cfd, {canUpdate: true, latest: '2026.12.3'})")
+        page.click("button[title='Reload'], button[aria-label='Reload']")
+        page.wait_for_selector("button:has-text('Update cloudflared to 2026.12.3')", timeout=10000)
+        assert page.locator(".ck-tile:has-text('cloudflared') >> text=2026.12.3 is available").count() == 1
+        page.click("button:has-text('Update cloudflared to 2026.12.3')")
+        page.wait_for_selector("text=Updated cloudflared from 2026.12.2 to 2026.12.3. The tunnel restarted onto it.", timeout=10000)
+        page.wait_for_selector("button:text-is('Update cloudflared')", timeout=10000)
+        assert page.evaluate("window.confirmed") == ["Update cloudflared"]
+        page.click("button:text-is('Update cloudflared')")
+        page.wait_for_selector("text=cloudflared 2026.12.3 is already the newest.", timeout=10000)
         assert "eyJ" not in page.content() and "eyJ" not in json.dumps([c["argv"] for c in page.evaluate("window.ranCommands")])
         page.close()
         # A tunnel from cloudflared's own installer: shown and switched as it is, with no Replace or Remove.

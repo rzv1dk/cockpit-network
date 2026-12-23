@@ -61,13 +61,19 @@ def tool(argv, text=None, timeout=30):
     ran.append(list(argv))
     out, code = "", 0
     if argv[1:] == ["--version"]:
-        out = "cloudflared version 2026.12.2 (built 2026-12-17-17:19 UTC)\n"
+        out = f"cloudflared version {state.get('version', '2026.12.2')} (built 2026-12-17-17:19 UTC)\n"
+    elif argv[0] == "dpkg-query":
+        out = "install ok installed" if state.get("packaged") else ""
+    elif argv[0] == "apt-cache":
+        out = f"cloudflared:\n  Installed: {state.get('version', '2026.12.2')}\n  Candidate: {state.get('offered', '2026.12.2')}\n"
     elif argv[0] == "journalctl":
         out = state["journal"]
     elif argv[0] == "apt-get":
         code = state["apt"]
         if "install" in argv and not code:
             state["installed"] = True
+            if "--only-upgrade" in argv:
+                state["version"] = state.get("offered", state.get("version", "2026.12.2"))
     return m.subprocess.CompletedProcess(argv, code, out, "apt said no" if code else "")
 
 
@@ -240,3 +246,36 @@ def down(request, timeout=0):
 m.urllib.request.urlopen = down
 fails(m.cfd_key, "couldn't be downloaded")
 print("Cloudflare Tunnel: tokens, the root-only token file, the service, status, readiness, published hostnames, on/off, removal and install tests passed.")
+
+# Updating cloudflared itself: only a packaged one, from its source, and a running tunnel restarts onto the new version.
+m.shutil.which = lambda name: f"/usr/bin/{name}" if name != "cloudflared" or state["installed"] else None
+state.update(installed=True, apt=0, packaged=False, version="2026.12.2", offered="2026.12.3", active="active")
+status = m.cfd_status()
+assert status["canUpdate"] is False and status["latest"] == "", "one that isn't a package has no Update"
+fails(m.cfd_update, "didn't come from a package")
+state["packaged"] = True
+status = m.cfd_status()
+assert status["canUpdate"] is True and status["latest"] == "2026.12.3", status
+assert m.cfd_newer("2026.12.10", "2026.12.9") and not m.cfd_newer("2026.12.2", "2026.12.2") and not m.cfd_newer("2026.9.0", "2026.12.2")
+(m.UNITS / m.CFD_UNIT).write_text("[Unit]\n")
+m.CFD_SOURCE.parent.mkdir(parents=True, exist_ok=True)
+m.CFD_SOURCE.write_text("deb x\n")
+ran.clear()
+records.clear()
+assert m.cfd_update() == {"from": "2026.12.2", "to": "2026.12.3", "updated": True, "restarted": True}
+apt = [c for c in ran if c[0] == "apt-get"]
+assert len(apt) == 2 and "update" in apt[0] and f"Dir::Etc::sourcelist={m.CFD_SOURCE}" in apt[0], apt
+assert apt[1][-4:] == ["install", "-y", "--only-upgrade", "cloudflared"], apt[1]
+assert ran[-1] == ["systemctl", "restart", "--no-block", m.CFD_UNIT], ran[-1]
+assert records[-1][0] == "updated cloudflared from 2026.12.2 to 2026.12.3" and "restarted" in records[-1][1]
+assert m.cfd_status()["latest"] == ""
+ran.clear()
+records.clear()
+assert m.cfd_update() == {"from": "2026.12.3", "to": "2026.12.3", "updated": False, "restarted": False}
+assert not records and not [c for c in ran if c[0] == "systemctl"], "nothing newer: nothing restarted or recorded"
+state["apt"] = 100
+fails(m.cfd_update, "apt said no")
+state["apt"] = 0
+state["installed"] = False
+fails(m.cfd_update, "isn't installed")
+print("Updating cloudflared: packaged only, from its own source, restart onto the new version.")
